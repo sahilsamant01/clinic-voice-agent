@@ -137,7 +137,7 @@ def vad():
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch, stt, vad):
+def client(tmp_path, monkeypatch, stt, vad, request):
     # The quiz's lru_cache problem, for real: get_settings() remembers the
     # first Settings it builds. Clear it so this test's env is used, and
     # clear again after so the next test doesn't inherit our tmp folder.
@@ -147,6 +147,10 @@ def client(tmp_path, monkeypatch, stt, vad):
     monkeypatch.setenv("MAX_RECORDING_SECONDS", "5")
     monkeypatch.setenv("LATENCY_LOG_PATH", str(tmp_path / "latency.jsonl"))
     monkeypatch.setenv("FINALIZE_TIMEOUT_MS", "200")
+    # Per-test settings: @pytest.mark.settings(early_finalize_ms=0)
+    marker = request.node.get_closest_marker("settings")
+    for name, value in (marker.kwargs if marker else {}).items():
+        monkeypatch.setenv(name.upper(), str(value))
     get_settings.cache_clear()
     with TestClient(app) as c:
         yield c
@@ -339,6 +343,7 @@ def stream_frames(ws, n):
         ws.send_bytes(tone_frame(i))
 
 
+@pytest.mark.settings(early_finalize_ms=0)  # the D-007 path: ask only at turn end
 def test_turn_detected_finalized_and_logged(client, stt, vad, tmp_path):
     vad["probs"] = SPEECH_THEN_QUIET
     stt.kwargs = {"final_on_finalize": "Book me for Thursday."}
@@ -409,3 +414,40 @@ def test_two_turns_get_two_numbers(client, stt, vad, tmp_path):
         ws.send_text(STOP)
     assert [m["turn"] for m in msgs if m["type"] == "turn"] == [1, 2]
     assert [r["turn"] for r in read_latency(tmp_path) if r["event"] == "speech_end"] == [1, 2]
+
+
+# --- D-008: early Finalize during the silence wait ---
+
+def test_early_finalize_means_text_is_ready_when_turn_ends(client, stt, vad, tmp_path):
+    vad["probs"] = SPEECH_THEN_QUIET  # default early_finalize_ms=200
+    stt.kwargs = {"final_on_finalize": "Book me for Thursday."}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        msgs = [ws.receive_json() for _ in range(4)]
+        ws.send_text(STOP)
+
+    kinds = [m["type"] for m in msgs]
+    assert sorted(kinds) == ["transcript", "turn", "vad", "vad"]
+    turn = next(m for m in msgs if m["type"] == "turn")
+    assert turn == {"type": "turn", "turn": 1, "text": "Book me for Thursday."}
+    # Only the early Finalize: the turn end found the text already there.
+    assert stt.made[0].finalize_calls == 1
+    t = {r["event"]: r["t"] for r in read_latency(tmp_path)}
+    assert t["stt_final"] - t["turn_end"] < 0.05  # no waiting after the decision
+
+
+def test_early_finalize_with_no_answer_falls_back(client, stt, vad, tmp_path):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {
+        "script": [Transcript("book me", is_final=False, speech_final=False, start=0.0, duration=0.4)],
+        "final_on_finalize": None,  # Deepgram ignores both Finalizes
+    }
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        msgs = [ws.receive_json() for _ in range(4)]
+        ws.send_text(STOP)
+    assert stt.made[0].finalize_calls == 2  # early one, then the D-007 one at turn end
+    turn = next(m for m in msgs if m["type"] == "turn")
+    assert turn["text"] == "book me"         # timeout path, best available text

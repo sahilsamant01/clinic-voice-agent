@@ -17,9 +17,12 @@ below finishes before its next `await`.
 
 A turn, start to finish:
   1. VAD + TurnDetector: SpeechStarted          -> page shows "speaking"
-  2. VAD + TurnDetector: TurnEnded              -> log speech_end, turn_end;
-     send Deepgram Finalize; start a timeout
-  3. a final transcript covering speech_end     -> log stt_final;
+  2. VAD + TurnDetector: SilenceHeld (200 ms)   -> send Deepgram Finalize early
+     (D-008): the text is worked on during the rest of our silence wait
+  3. VAD + TurnDetector: TurnEnded              -> log speech_end, turn_end;
+     if finals already cover speech_end: done   -> log stt_final, send text
+     otherwise: Finalize again, start a timeout
+  4. a final transcript covering speech_end     -> log stt_final;
      arrives (or the timeout fires)                send the turn's text to the page
 """
 
@@ -41,7 +44,7 @@ from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
-from clinic_voice.turn import SpeechStarted, TurnConfig, TurnDetector, TurnEnded
+from clinic_voice.turn import SilenceHeld, SpeechStarted, TurnConfig, TurnDetector, TurnEnded
 
 log = logging.getLogger("clinic_voice")
 
@@ -144,10 +147,13 @@ class CallSession:
             end_threshold=settings.turn_end_threshold,
             min_speech_s=settings.turn_min_speech_ms / 1000,
             silence_s=settings.turn_silence_ms / 1000,
+            early_s=settings.early_finalize_ms / 1000,
         ))
         self.turn_number = 0
         self.final_texts: list[str] = []  # finals since the last turn was sent
         self.latest_interim = ""
+        self.finals_cover_s = 0.0  # audio time the final text reaches so far
+        self.early_finalizes = 0
         self.waiting: WaitingTurn | None = None
         # Timeline: for each frame, (audio seconds received so far, server
         # clock when it arrived). Converts the detector's audio time into
@@ -203,10 +209,10 @@ class CallSession:
             self.recorder.close()
             infer = sorted(self.vad.infer_ms) or [0.0]
             log.info(
-                "call ended id=%s path=%s audio_s=%.2f turns=%d frames=%s stt=%s "
+                "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d frames=%s stt=%s "
                 "vad_infer_ms={'p50': %.2f, 'max': %.2f} close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.stats.summary(), self.stt.lag_summary(),
+                self.early_finalizes, self.stats.summary(), self.stt.lag_summary(),
                 infer[len(infer) // 2], infer[-1], self.close_reason,
             )
 
@@ -238,6 +244,9 @@ class CallSession:
                     event = self.detector.feed(prob, window_end_s, self.vad.window_s)
                     if isinstance(event, SpeechStarted):
                         await self._on_speech_started()
+                    elif isinstance(event, SilenceHeld):
+                        self.early_finalizes += 1
+                        await self.stt.finalize()  # get text DURING the wait (D-008)
                     elif isinstance(event, TurnEnded):
                         await self._on_turn_ended(event)
             elif message.get("text") is not None:
@@ -271,6 +280,10 @@ class CallSession:
         if self.waiting:  # previous turn still has no text: stop waiting for it
             await self._complete_turn(reason="next turn ended")
         self.waiting = WaitingTurn(number=n, speech_end_s=event.speech_end_s)
+        if self._covered(event.speech_end_s):
+            # The early Finalize already brought the text back: no waiting.
+            await self._complete_turn(reason="already final")
+            return
         self.waiting.timeout = asyncio.create_task(self._finalize_timeout(n))
         await self.stt.finalize()  # "give me final text for everything so far"
 
@@ -285,7 +298,7 @@ class CallSession:
         if turn.timeout and turn.timeout is not asyncio.current_task():
             turn.timeout.cancel()
         parts = list(self.final_texts)
-        if reason != "final" and self.latest_interim:
+        if reason not in ("final", "already final") and self.latest_interim:
             parts.append(self.latest_interim)  # best guess when no final came
         self.final_texts.clear()
         self.latest_interim = ""
@@ -297,6 +310,9 @@ class CallSession:
         log.info("turn %d complete via %s, %d chars", turn.number, reason, len(text))
         await self._send({"type": "turn", "turn": turn.number, "text": text})
 
+    def _covered(self, speech_end_s: float) -> bool:
+        return self.finals_cover_s >= speech_end_s - COVER_TOLERANCE_S
+
     # --- transcripts in ---------------------------------------------------
 
     async def _pump_transcripts(self) -> None:
@@ -305,6 +321,7 @@ class CallSession:
                 if t.text:
                     self.final_texts.append(t.text)
                 self.latest_interim = ""
+                self.finals_cover_s = max(self.finals_cover_s, t.start + t.duration)
             else:
                 self.latest_interim = t.text
 
@@ -318,11 +335,7 @@ class CallSession:
 
             # An empty final still counts: it can be the one that covers
             # speech_end (the words came in an earlier final).
-            if (
-                t.is_final
-                and self.waiting
-                and t.start + t.duration >= self.waiting.speech_end_s - COVER_TOLERANCE_S
-            ):
+            if t.is_final and self.waiting and self._covered(self.waiting.speech_end_s):
                 await self._complete_turn(reason="final")
 
     async def _send(self, data: dict) -> None:

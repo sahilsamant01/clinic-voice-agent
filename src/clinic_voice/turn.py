@@ -9,7 +9,8 @@ States:
   SILENT ──p≥start──► PENDING ──held ≥ min_speech──► SPEAKING   (emit SpeechStarted)
                         │ p<end                        │ p<end
                         ▼                              ▼
-                      SILENT                        ENDING ──quiet ≥ silence──► SILENT (emit TurnEnded)
+                      SILENT                        ENDING ──quiet ≥ early──► (emit SilenceHeld, once)
+                                                       │    ──quiet ≥ silence──► SILENT (emit TurnEnded)
                                                        │ p≥start
                                                        ▼
                                                     SPEAKING   (it was a pause, not the end)
@@ -28,15 +29,26 @@ class TurnConfig:
     end_threshold: float = 0.35
     min_speech_s: float = 0.15   # shorter blips (cough, click) are ignored
     silence_s: float = 0.5       # quiet this long ends the turn
+    early_s: float = 0.2         # quiet this long: ask STT for text early (0 = off)
 
     def __post_init__(self) -> None:
         if not 0 < self.end_threshold <= self.start_threshold < 1:
             raise ValueError("need 0 < end_threshold <= start_threshold < 1")
+        if not 0 <= self.early_s < self.silence_s:
+            raise ValueError("need 0 <= early_s < silence_s")
 
 
 @dataclass(frozen=True)
 class SpeechStarted:
     at_s: float          # audio time the speech began
+
+
+@dataclass(frozen=True)
+class SilenceHeld:
+    """The caller has been quiet for early_s. Not the end of the turn yet,
+    but likely: a good moment to ask speech-to-text for final text (D-008)."""
+
+    quiet_since_s: float
 
 
 @dataclass(frozen=True)
@@ -46,7 +58,7 @@ class TurnEnded:
     decided_at_s: float  # when we were sure (speech_end_s + ~silence_s)
 
 
-TurnEvent = SpeechStarted | TurnEnded
+TurnEvent = SpeechStarted | SilenceHeld | TurnEnded
 
 
 class State(Enum):
@@ -62,6 +74,7 @@ class TurnDetector:
         self.state = State.SILENT
         self._speech_start_s = 0.0
         self._quiet_since_s = 0.0
+        self._early_sent = False  # SilenceHeld at most once per pause
 
     def feed(self, prob: float, window_end_s: float, window_s: float) -> TurnEvent | None:
         """One VAD window: its speech probability and where it ends in audio time."""
@@ -83,6 +96,7 @@ class TurnDetector:
         elif self.state is State.SPEAKING:
             if prob < c.end_threshold:
                 self._quiet_since_s = window_start_s
+                self._early_sent = False
                 self.state = State.ENDING
                 return self._check_ending(window_end_s)
 
@@ -102,12 +116,16 @@ class TurnDetector:
             return SpeechStarted(at_s=self._speech_start_s)
         return None
 
-    def _check_ending(self, now_s: float) -> TurnEnded | None:
-        if now_s - self._quiet_since_s >= self.config.silence_s - 1e-9:
+    def _check_ending(self, now_s: float) -> SilenceHeld | TurnEnded | None:
+        quiet_for = now_s - self._quiet_since_s
+        if quiet_for >= self.config.silence_s - 1e-9:
             self.state = State.SILENT
             return TurnEnded(
                 speech_start_s=self._speech_start_s,
                 speech_end_s=self._quiet_since_s,
                 decided_at_s=now_s,
             )
+        if self.config.early_s and not self._early_sent and quiet_for >= self.config.early_s - 1e-9:
+            self._early_sent = True
+            return SilenceHeld(quiet_since_s=self._quiet_since_s)
         return None

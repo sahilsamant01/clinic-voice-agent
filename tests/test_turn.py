@@ -5,12 +5,15 @@ import dataclasses
 
 import pytest
 
-from clinic_voice.turn import SpeechStarted, State, TurnConfig, TurnDetector, TurnEnded
+from clinic_voice.turn import SilenceHeld, SpeechStarted, State, TurnConfig, TurnDetector, TurnEnded
 
 W = 0.1  # window length in these tests
 
 
-def run(probs, config=TurnConfig()):
+NO_EARLY = TurnConfig(early_s=0)  # most tests are about the turn itself
+
+
+def run(probs, config=NO_EARLY):
     """Feed probabilities one window each; return (window_end_s, event) pairs."""
     detector = TurnDetector(config)
     events = []
@@ -77,10 +80,43 @@ def test_middle_scores_while_ending_neither_resume_nor_reset_timer():
 
 
 def test_silence_setting_changes_when_turn_ends():
-    events, _ = run([0.9] * 3 + [0.0] * 10, TurnConfig(silence_s=0.8))
+    events, _ = run([0.9] * 3 + [0.0] * 10, TurnConfig(silence_s=0.8, early_s=0))
     assert events[-1][1].decided_at_s == pytest.approx(1.1)  # 0.3 + 0.8
 
 
 def test_bad_thresholds_rejected():
     with pytest.raises(ValueError):
         TurnConfig(start_threshold=0.3, end_threshold=0.5)
+
+
+# --- SilenceHeld (D-008): ask for text early, once per pause ---
+
+def test_silence_held_comes_once_before_turn_ends():
+    events, _ = run([0.9] * 3 + [0.0] * 6, TurnConfig(early_s=0.2))
+    assert events == [
+        (0.2, SpeechStarted(at_s=0.0)),   # 2 windows >= 150 ms minimum
+        (0.5, SilenceHeld(quiet_since_s=0.3)),   # 0.2 s into the quiet
+        (0.8, TurnEnded(speech_start_s=0.0, speech_end_s=0.3, decided_at_s=0.8)),
+    ]
+
+
+def test_each_pause_can_trigger_silence_held_again():
+    # pause 0.3 s (held, not ended), resume, then a final pause
+    events, _ = run([0.9] * 3 + [0.0] * 3 + [0.9] * 3 + [0.0] * 6, TurnConfig(early_s=0.2))
+    kinds = [type(e).__name__ for _, e in events]
+    assert kinds == ["SpeechStarted", "SilenceHeld", "SilenceHeld", "TurnEnded"]
+
+
+def test_breath_shorter_than_early_does_not_trigger():
+    events, _ = run([0.9] * 3 + [0.0] + [0.9] * 3 + [0.0] * 6, TurnConfig(early_s=0.2))
+    assert [type(e).__name__ for _, e in events].count("SilenceHeld") == 1  # only the final pause
+
+
+def test_early_zero_turns_it_off():
+    events, _ = run([0.9] * 3 + [0.0] * 6, TurnConfig(early_s=0))
+    assert not any(isinstance(e, SilenceHeld) for _, e in events)
+
+
+def test_early_must_be_shorter_than_silence():
+    with pytest.raises(ValueError):
+        TurnConfig(early_s=0.5, silence_s=0.5)

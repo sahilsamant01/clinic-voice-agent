@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     turn_end_threshold: float = 0.35
     turn_min_speech_ms: int = Field(default=150, ge=0)
     turn_silence_ms: int = Field(default=500, gt=0)
+    # Ask Deepgram for final text after this much quiet, during the wait
+    # (D-008). 0 = off (only ask when the turn has ended).
+    early_finalize_ms: int = Field(default=200, ge=0)
     # After a turn ends: how long to wait for Deepgram's final text.
     finalize_timeout_ms: int = Field(default=1000, gt=0)
 

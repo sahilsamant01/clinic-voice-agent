@@ -315,3 +315,58 @@ VAD inference live: p50 ~0.6 ms, max 2.3 ms per 32 ms window.
 Finalize is only sent at the decision. p95 is already 1.44 s, over the
 whole 1.2 s budget, before any LLM or TTS. The order "wait 500 ms, THEN
 ask for text" puts two delays in series that could run in parallel.
+
+---
+
+## D-008 Ask for the turn's text during the silence wait (2026-12-13)
+
+**Context.** D-007 measured stt_final at p50 784 / p95 1439 ms after
+speech_end: we waited 500 ms of silence, then sent Finalize and waited
+~260 ms more. Two waits in series.
+
+**Decision.**
+- The turn detector emits `SilenceHeld` once per pause, when quiet has
+  lasted `early_finalize_ms` (default 200 ms; 0 turns it off).
+- On `SilenceHeld` the session sends Deepgram `Finalize`. Deepgram
+  finalizes the text during the rest of our wait. If the caller resumes,
+  nothing is lost: the stream stays open and later finals add on.
+- On turn end: if the finals already cover speech_end, complete the turn
+  immediately ("already final"). Otherwise fall back to D-007: Finalize
+  again and wait up to 1 s. Never slower than before by design.
+- The log records how each turn's text arrived (already final / final /
+  timeout).
+
+**Why 200 ms.** Breaths inside a sentence are mostly shorter, so they don't
+trigger it; 200 ms + ~260 ms Finalize round trip lands before the 500 ms
+decision.
+
+**Rejected.** Finalize at the first quiet window (fragments text on every
+breath); shorter silence wait (changes caller-facing behaviour, more
+cut-offs); act on interim text with no final (can be wrong); Deepgram
+endpointing (not ours).
+
+**How it is judged.** Replay the same 5 recordings with the setting at 0
+and at 200; compare stt_final p50/p95 and the turn texts side by side
+(risk: finalizing mid-pause may change punctuation).
+
+**Result: replay of the same 5 recordings (6 turns), off vs on.**
+
+    stt_final, ms after speech_end   p50    p95
+    early_finalize_ms=0              719    863
+    early_finalize_ms=200            522    544    (turn_end is 521 / 523)
+
+With the fix the text is ready within ~1-20 ms of the decision: 3 of 6
+turns were "already final", the other 3 got the early Finalize's answer
+just after the decision. Words identical in all 6 turns; punctuation
+changed in 1 ("book, for Thursday" -> "book for Thursday"), where a
+mid-sentence pause >= 200 ms triggered an early Finalize. Accepted.
+Cost of the A/B: ~63 s of audio, about $0.008.
+
+**Where the budget now goes.** Text is ready ~520 ms after the caller
+stops; ~500 ms of that is our own silence wait. Next lever is the wait
+itself (semantic end-of-turn, see ALTERNATIVES), not STT.
+
+**Watch item.** VAD inference max was 9.6 ms in one window (p50 0.54 ms)
+in the "off" run: above the 5 ms line set in D-007, once. One spike in a
+loaded laptop is not a trend; the session log now shows p50/max per call,
+and a p95 above 5 ms would move VAD to a worker thread.

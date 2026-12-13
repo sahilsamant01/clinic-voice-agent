@@ -21,6 +21,7 @@ packages = ["src/clinic_voice"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["settings(**env): per-test Settings overrides, set as env vars by the client fixture"]
 
 [dependency-groups]
 dev = [
