@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     max_recording_seconds: int = Field(default=600, gt=0)
     # Per-turn latency events (step 2). Gitignored.
     latency_log_path: Path = Path("logs/latency.jsonl")
+    # Web pages allowed to open the audio WebSocket (D-005). Exact match.
+    # Set as JSON in .env, e.g. ALLOWED_ORIGINS='["http://localhost:8001"]'
+    allowed_origins: list[str] = ["http://localhost:8000", "http://127.0.0.1:8000"]
 
 
 @lru_cache

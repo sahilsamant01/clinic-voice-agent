@@ -27,6 +27,7 @@ MAX_FRAME_BYTES = EXPECTED_SAMPLE_RATE * 2
 
 # WebSocket close codes (RFC 6455)
 CLOSE_UNSUPPORTED_DATA = 1003
+CLOSE_POLICY_VIOLATION = 1008
 CLOSE_TOO_BIG = 1009
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -79,6 +80,16 @@ def _valid_start(message: dict) -> bool:
 @app.websocket("/ws/audio")
 async def audio_ws(ws: WebSocket) -> None:
     settings = get_settings()
+
+    # 0. Only our own page may connect (D-005). Checked BEFORE accept():
+    # closing an un-accepted WebSocket makes the server answer the
+    # handshake with HTTP 403, so nothing downstream ever starts.
+    origin = ws.headers.get("origin")
+    if origin not in settings.allowed_origins:  # exact match, not startswith
+        log.warning("rejected websocket origin=%r", origin)  # %r: no log injection
+        await ws.close(code=CLOSE_POLICY_VIOLATION)
+        return
+
     await ws.accept()
 
     # 1. Handshake: the first message must describe the audio format.

@@ -148,3 +148,37 @@ is measured from its first run. Target: p95 turn latency under 1.2 s.
 
 **Limits to say out loud.** p95 from 30 turns is roughly "the second-worst
 turn". It is noisy. The eval set needs enough turns for p95 to settle.
+
+---
+
+## D-005 Origin check on the audio WebSocket (2026-12-13)
+
+**Context.** D-003 left a known gap: any website open in the user's browser
+can open `ws://localhost:8000/ws/audio`. Browsers do not apply CORS to
+WebSockets. From step 3 every connection spends Deepgram credit, so this
+must close first (cross-site WebSocket hijacking).
+
+**Decision.**
+- Before accepting the WebSocket, compare the `Origin` header to an
+  allow-list (`allowed_origins`, default `http://localhost:8000` and
+  `http://127.0.0.1:8000`). **Exact string match.**
+- Missing or non-matching Origin: refuse the handshake (the client gets
+  HTTP 403; the socket is never accepted, no file is created, nothing
+  downstream starts). The rejected origin is logged with `%r` so a crafted
+  header cannot inject fake log lines.
+
+**Rejected.**
+- `origin.startswith("http://localhost")`: `http://localhost.evil.com`
+  passes. Prefix and substring checks on origins are a classic bug.
+- Allowing a missing Origin: browsers always send it on WebSockets, so a
+  missing one means a non-browser client, which this check is not for.
+- Tokens or cookies now: real auth is needed eventually, but nothing
+  besides our own page should connect yet. Revisit with Twilio.
+
+**Limits to say out loud.** Origin is set by the browser and cannot be
+changed by page JavaScript, but any non-browser client (curl, a Python
+script) can send whatever Origin it likes. This stops malicious websites,
+not malicious programs. Twilio Media Streams will need its own
+authentication (request signature check), not this.
+
+Running on another port or host means updating `ALLOWED_ORIGINS`.
