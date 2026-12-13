@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>clinic-voice: mic capture</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem; }
+    button { font-size: 1rem; padding: .5rem 1.25rem; margin-right: .5rem; }
+    #status { margin-top: 1rem; font-family: ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+  <h1>Step 1: mic capture</h1>
+  <p>Press Start, say a sentence, press Stop. The server saves a WAV in <code>recordings/</code>.</p>
+  <button id="start">Start</button>
+  <button id="stop" disabled>Stop</button>
+  <div id="status">idle</div>
+
+<script>
+const SAMPLE_RATE = 16000;
+const FRAME_SAMPLES = 320; // 20 ms
+
+const startBtn = document.getElementById("start");
+const stopBtn = document.getElementById("stop");
+const statusEl = document.getElementById("status");
+
+let ctx, stream, ws, framesSent = 0;
+
+function setStatus(text) { statusEl.textContent = text; }
+
+startBtn.onclick = async () => {
+  startBtn.disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+
+    // Ask Chrome for a 16 kHz graph: it resamples the 48 kHz mic for us.
+    ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+    if (ctx.sampleRate !== SAMPLE_RATE) throw new Error(`browser gave ${ctx.sampleRate} Hz`);
+    await ctx.audioWorklet.addModule("capture-worklet.js");
+
+    const source = ctx.createMediaStreamSource(stream);
+    // numberOfOutputs: 0 makes this node a sink: Chrome still runs it,
+    // and nothing is played back to the speakers (no mic echo).
+    const node = new AudioWorkletNode(ctx, "capture", {
+      numberOfOutputs: 0,
+      processorOptions: { frameSamples: FRAME_SAMPLES },
+    });
+
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${scheme}://${location.host}/ws/audio`);
+    ws.binaryType = "arraybuffer";
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+    ws.onclose = (e) => { setStatus(`closed (${e.code} ${e.reason}) after ${framesSent} frames`); cleanup(); };
+
+    ws.send(JSON.stringify({ type: "start", sample_rate: ctx.sampleRate, encoding: "linear16" }));
+
+    framesSent = 0;
+    node.port.onmessage = (e) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      ws.send(e.data);
+      framesSent++;
+      if (framesSent % 50 === 0) setStatus(`recording: ${framesSent} frames (${(framesSent * 0.02).toFixed(1)} s)`);
+    };
+    source.connect(node);
+
+    stopBtn.disabled = false;
+    setStatus("recording...");
+  } catch (err) {
+    setStatus(`error: ${err.message || err}`);
+    cleanup();
+  }
+};
+
+stopBtn.onclick = () => {
+  stopBtn.disabled = true;
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "stop" }));
+  // The server finishes the file and closes the socket; onclose cleans up.
+};
+
+function cleanup() {
+  if (stream) stream.getTracks().forEach((t) => t.stop()); // turns off the mic light
+  if (ctx && ctx.state !== "closed") ctx.close();
+  stream = ctx = null;
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+}
+</script>
+</body>
+</html>

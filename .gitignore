@@ -10,3 +10,6 @@ venv/
 
 # Template with empty values is safe to commit
 !.env.example
+
+# Local audio recordings from the capture page
+recordings/

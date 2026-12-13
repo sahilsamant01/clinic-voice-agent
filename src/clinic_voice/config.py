@@ -8,6 +8,7 @@ Why this shape:
 """
 
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +21,11 @@ class Settings(BaseSettings):
     # must fail at boot, not turn into a 401 on the first call.
     deepgram_api_key: SecretStr = Field(min_length=1)
     groq_api_key: SecretStr = Field(min_length=1)
+
+    # Where step 1 saves mic recordings. Gitignored.
+    recordings_dir: Path = Path("recordings")
+    # Cap per recording so a client cannot fill the disk.
+    max_recording_seconds: int = Field(default=600, gt=0)
 
 
 @lru_cache
