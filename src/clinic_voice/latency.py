@@ -25,6 +25,7 @@ class Event(StrEnum):
     """
 
     SPEECH_END = "speech_end"
+    TURN_END = "turn_end"  # when our detector DECIDED the turn was over
     STT_FINAL = "stt_final"
     LLM_FIRST_TOKEN = "llm_first_token"
     FIRST_SENTENCE = "first_sentence"
@@ -44,10 +45,12 @@ class LatencyLog:
         # it ends with "\n", so a crash does not lose earlier events.
         self._file = path.open("a", buffering=1, encoding="utf-8")
 
-    def mark(self, session: str, turn: int, event: Event | str) -> float:
-        """Record that `event` happened now. Returns the timestamp used."""
+    def mark(self, session: str, turn: int, event: Event | str, at: float | None = None) -> float:
+        """Record that `event` happened now, or at `at` (same clock) if it
+        happened earlier, e.g. speech_end, which we only know in hindsight.
+        Returns the timestamp used."""
         event = Event(event)  # raises ValueError on a typo like "stt_finl"
-        t = self._clock()
+        t = self._clock() if at is None else at
         line = {"session": session, "turn": turn, "event": event.value, "t": round(t, 6)}
         self._file.write(json.dumps(line) + "\n")
         return t

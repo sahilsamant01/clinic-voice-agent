@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     # Speech-to-text (D-006). URL is a setting so tests can point at a fake.
     deepgram_url: str = "wss://api.deepgram.com/v1/listen"
     deepgram_model: str = "nova-3"
+    # Voice activity detection and turn ending (D-007).
+    vad_model_path: Path = Path("models/silero_vad.onnx")
+    turn_start_threshold: float = 0.5
+    turn_end_threshold: float = 0.35
+    turn_min_speech_ms: int = Field(default=150, ge=0)
+    turn_silence_ms: int = Field(default=500, gt=0)
+    # After a turn ends: how long to wait for Deepgram's final text.
+    finalize_timeout_ms: int = Field(default=1000, gt=0)
 
 
 @lru_cache

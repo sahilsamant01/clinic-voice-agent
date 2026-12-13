@@ -73,18 +73,18 @@ def report(log: LoadedLog) -> str:
         f"turns: {len(complete)} complete, {incomplete} incomplete, "
         f"{log.bad_lines} unreadable lines",
     ]
-    if not complete:
-        lines.append("no complete turns to report")
+    # Stage rows use every turn that has a starting point, complete or not:
+    # an interrupted turn still tells us how fast STT was. Only the final
+    # PASS/FAIL line needs complete turns.
+    started = [ev for ev in log.turns.values() if Event.SPEECH_END in ev]
+    if not started:
+        lines.append("no turns with speech_end to report")
         return "\n".join(lines)
 
     lines.append("")
     lines.append(f"{'ms after speech_end':<22}{'n':>5}{'p50':>8}{'p95':>8}{'max':>8}")
     for event in list(Event)[1:]:  # skip SPEECH_END itself (always 0)
-        ms = [
-            (ev[event] - ev[Event.SPEECH_END]) * 1000
-            for ev in complete.values()
-            if event in ev
-        ]
+        ms = [(ev[event] - ev[Event.SPEECH_END]) * 1000 for ev in started if event in ev]
         if not ms:
             lines.append(f"{event.value:<22}{0:>5}{'-':>8}{'-':>8}{'-':>8}")
             continue
@@ -93,10 +93,13 @@ def report(log: LoadedLog) -> str:
             f"{percentile(ms, 95):>8.0f}{max(ms):>8.0f}"
         )
 
+    lines.append("")
+    if not complete:
+        lines.append("turn latency: no complete turns yet (needs playback_started)")
+        return "\n".join(lines)
     turn_ms = [(ev[Event.PLAYBACK_STARTED] - ev[Event.SPEECH_END]) * 1000 for ev in complete.values()]
     p95 = percentile(turn_ms, 95)
     verdict = "PASS" if p95 < TARGET_P95_MS else "FAIL"
-    lines.append("")
     lines.append(f"turn latency p95 = {p95:.0f} ms, target < {TARGET_P95_MS:.0f} ms: {verdict}")
     return "\n".join(lines)
 

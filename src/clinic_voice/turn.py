@@ -1,0 +1,113 @@
+"""Decide when the caller starts talking and when their turn has ended.
+
+Pure logic: speech probabilities and audio times go in, events come out.
+No audio, no network, no clock. That makes every rule testable with
+exact made-up numbers.
+
+States:
+
+  SILENT ──p≥start──► PENDING ──held ≥ min_speech──► SPEAKING   (emit SpeechStarted)
+                        │ p<end                        │ p<end
+                        ▼                              ▼
+                      SILENT                        ENDING ──quiet ≥ silence──► SILENT (emit TurnEnded)
+                                                       │ p≥start
+                                                       ▼
+                                                    SPEAKING   (it was a pause, not the end)
+
+Two thresholds (start 0.5, end 0.35) are *hysteresis*: a score hovering
+around one line can't flip the state back and forth every 32 ms.
+"""
+
+from dataclasses import dataclass
+from enum import Enum, auto
+
+
+@dataclass(frozen=True)
+class TurnConfig:
+    start_threshold: float = 0.5
+    end_threshold: float = 0.35
+    min_speech_s: float = 0.15   # shorter blips (cough, click) are ignored
+    silence_s: float = 0.5       # quiet this long ends the turn
+
+    def __post_init__(self) -> None:
+        if not 0 < self.end_threshold <= self.start_threshold < 1:
+            raise ValueError("need 0 < end_threshold <= start_threshold < 1")
+
+
+@dataclass(frozen=True)
+class SpeechStarted:
+    at_s: float          # audio time the speech began
+
+
+@dataclass(frozen=True)
+class TurnEnded:
+    speech_start_s: float
+    speech_end_s: float  # end of the last speech audio: latency starts HERE
+    decided_at_s: float  # when we were sure (speech_end_s + ~silence_s)
+
+
+TurnEvent = SpeechStarted | TurnEnded
+
+
+class State(Enum):
+    SILENT = auto()
+    PENDING = auto()
+    SPEAKING = auto()
+    ENDING = auto()
+
+
+class TurnDetector:
+    def __init__(self, config: TurnConfig = TurnConfig()) -> None:
+        self.config = config
+        self.state = State.SILENT
+        self._speech_start_s = 0.0
+        self._quiet_since_s = 0.0
+
+    def feed(self, prob: float, window_end_s: float, window_s: float) -> TurnEvent | None:
+        """One VAD window: its speech probability and where it ends in audio time."""
+        c = self.config
+        window_start_s = window_end_s - window_s
+
+        if self.state is State.SILENT:
+            if prob >= c.start_threshold:
+                self._speech_start_s = window_start_s
+                self.state = State.PENDING
+                return self._check_pending(window_end_s)
+
+        elif self.state is State.PENDING:
+            if prob < c.end_threshold:
+                self.state = State.SILENT  # too short: a blip, not speech
+            else:
+                return self._check_pending(window_end_s)
+
+        elif self.state is State.SPEAKING:
+            if prob < c.end_threshold:
+                self._quiet_since_s = window_start_s
+                self.state = State.ENDING
+                return self._check_ending(window_end_s)
+
+        elif self.state is State.ENDING:
+            if prob >= c.start_threshold:
+                self.state = State.SPEAKING  # just a pause mid-sentence
+            elif prob < c.end_threshold:
+                return self._check_ending(window_end_s)
+            # between the thresholds: neither clearly speech nor clearly
+            # quiet; keep waiting without resetting the quiet timer
+
+        return None
+
+    def _check_pending(self, now_s: float) -> SpeechStarted | None:
+        if now_s - self._speech_start_s >= self.config.min_speech_s - 1e-9:
+            self.state = State.SPEAKING
+            return SpeechStarted(at_s=self._speech_start_s)
+        return None
+
+    def _check_ending(self, now_s: float) -> TurnEnded | None:
+        if now_s - self._quiet_since_s >= self.config.silence_s - 1e-9:
+            self.state = State.SILENT
+            return TurnEnded(
+                speech_start_s=self._speech_start_s,
+                speech_end_s=self._quiet_since_s,
+                decided_at_s=now_s,
+            )
+        return None

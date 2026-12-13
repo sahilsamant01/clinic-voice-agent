@@ -1,20 +1,36 @@
-"""One call: browser audio in, WAV + speech-to-text, transcripts back out.
+"""One call: browser audio in; WAV, speech-to-text and turn detection;
+transcripts and turns back out.
 
 Two loops run at the same time for the whole call:
 
-  _pump_audio        browser --frames--> WAV file + Deepgram
-  _pump_transcripts  Deepgram --text--> browser
+  _pump_audio        browser --frames--> WAV file + Deepgram + VAD/turn detector
+  _pump_transcripts  Deepgram --text--> browser, and completes turns
 
 They must be concurrent: if we only read transcripts after the caller
 stops, nothing appears live; if we only send audio, Deepgram's replies
 pile up unread.
+
+Both loops touch the same turn state (collected text, the turn waiting
+for its text). That is safe without locks because asyncio runs one task
+at a time on one thread and only switches at an `await`; each update
+below finishes before its next `await`.
+
+A turn, start to finish:
+  1. VAD + TurnDetector: SpeechStarted          -> page shows "speaking"
+  2. VAD + TurnDetector: TurnEnded              -> log speech_end, turn_end;
+     send Deepgram Finalize; start a timeout
+  3. a final transcript covering speech_end     -> log stt_final;
+     arrives (or the timeout fires)                send the turn's text to the page
 """
 
 import asyncio
+import bisect
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -22,18 +38,23 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from clinic_voice.config import Settings
+from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
+from clinic_voice.turn import SpeechStarted, TurnConfig, TurnDetector, TurnEnded
 
 log = logging.getLogger("clinic_voice")
 
 EXPECTED_SAMPLE_RATE = 16000
 EXPECTED_ENCODING = "linear16"
+BYTES_PER_SECOND = EXPECTED_SAMPLE_RATE * 2
 # One second of 16 kHz 16-bit audio. Real frames are 640 bytes (20 ms);
 # anything far bigger is a buggy or hostile client.
-MAX_FRAME_BYTES = EXPECTED_SAMPLE_RATE * 2
+MAX_FRAME_BYTES = BYTES_PER_SECOND
 # After CloseStream, how long to wait for Deepgram's last words.
 FLUSH_TIMEOUT_S = 5.0
+# A final "covers" speech_end if it reaches within this much of it.
+COVER_TOLERANCE_S = 0.05
 
 # WebSocket close codes (RFC 6455)
 CLOSE_NORMAL = 1000
@@ -51,10 +72,20 @@ class SttClient(Protocol):
 
     async def connect(self) -> None: ...
     async def send_audio(self, frame: bytes) -> None: ...
+    async def finalize(self) -> None: ...
     async def finish(self) -> None: ...
     def results(self) -> AsyncIterator[Transcript]: ...
     async def close(self) -> None: ...
     def lag_summary(self) -> dict[str, float]: ...
+
+
+class Vad(Protocol):
+    """What a session needs from voice activity detection."""
+
+    window_s: float
+    infer_ms: list[float]
+
+    def process(self, frame: bytes) -> list[tuple[float, float]]: ...
 
 
 def parse_control(text: str) -> dict:
@@ -78,16 +109,51 @@ def is_valid_start(message: dict) -> bool:
     )
 
 
+@dataclass
+class WaitingTurn:
+    """A turn that has ended but whose final text hasn't arrived yet."""
+
+    number: int
+    speech_end_s: float
+    timeout: asyncio.Task | None = None
+
+
 class CallSession:
-    def __init__(self, ws: WebSocket, settings: Settings, stt: SttClient) -> None:
+    def __init__(
+        self,
+        ws: WebSocket,
+        settings: Settings,
+        stt: SttClient,
+        vad: Vad,
+        latency: LatencyLog,
+    ) -> None:
         self.ws = ws
         self.settings = settings
         self.stt = stt
+        self.vad = vad
+        self.latency = latency
+        self.call_id = uuid.uuid4().hex[:8]
         self.client_gone = False
         self.close_code = CLOSE_NORMAL
         self.close_reason = "done"
         self.stats = FrameStats()
         self.recorder: WavRecorder | None = None
+
+        self.detector = TurnDetector(TurnConfig(
+            start_threshold=settings.turn_start_threshold,
+            end_threshold=settings.turn_end_threshold,
+            min_speech_s=settings.turn_min_speech_ms / 1000,
+            silence_s=settings.turn_silence_ms / 1000,
+        ))
+        self.turn_number = 0
+        self.final_texts: list[str] = []  # finals since the last turn was sent
+        self.latest_interim = ""
+        self.waiting: WaitingTurn | None = None
+        # Timeline: for each frame, (audio seconds received so far, server
+        # clock when it arrived). Converts the detector's audio time into
+        # the clock the latency log uses.
+        self._audio_end_s: list[float] = []
+        self._arrived_at: list[float] = []
 
     async def run(self) -> None:
         # Connect to Deepgram first: if it is down, fail before creating files.
@@ -101,7 +167,7 @@ class CallSession:
 
         # Server picks the filename: never build a path from client input.
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        path = self.settings.recordings_dir / f"{stamp}-{uuid.uuid4().hex[:8]}.wav"
+        path = self.settings.recordings_dir / f"{stamp}-{self.call_id}.wav"
         self.recorder = WavRecorder(path, EXPECTED_SAMPLE_RATE, self.settings.max_recording_seconds)
 
         audio = asyncio.create_task(self._pump_audio())
@@ -125,21 +191,29 @@ class CallSession:
         except TimeoutError:
             log.warning("stt did not flush within %.0f s", FLUSH_TIMEOUT_S)
         finally:
-            # Whatever happened: stop the transcript loop, close Deepgram
-            # (stops billing), finish the WAV header, log the numbers.
-            for task in (audio, transcripts):
+            # Whatever happened: stop both loops and any turn timeout, close
+            # Deepgram (stops billing), finish the WAV header, log the numbers.
+            pending = [audio, transcripts]
+            if self.waiting and self.waiting.timeout:
+                pending.append(self.waiting.timeout)
+            for task in pending:
                 task.cancel()
-            await asyncio.gather(audio, transcripts, return_exceptions=True)
+            await asyncio.gather(*pending, return_exceptions=True)
             await self.stt.close()
             self.recorder.close()
+            infer = sorted(self.vad.infer_ms) or [0.0]
             log.info(
-                "call ended path=%s audio_s=%.2f frames=%s stt=%s close=%s",
-                path, self.recorder.seconds, self.stats.summary(),
-                self.stt.lag_summary(), self.close_reason,
+                "call ended id=%s path=%s audio_s=%.2f turns=%d frames=%s stt=%s "
+                "vad_infer_ms={'p50': %.2f, 'max': %.2f} close=%s",
+                self.call_id, path, self.recorder.seconds, self.turn_number,
+                self.stats.summary(), self.stt.lag_summary(),
+                infer[len(infer) // 2], infer[-1], self.close_reason,
             )
 
         if not self.client_gone:
             await self.ws.close(code=self.close_code, reason=self.close_reason)
+
+    # --- audio in ---------------------------------------------------------
 
     async def _pump_audio(self) -> None:
         while True:
@@ -158,13 +232,82 @@ class CallSession:
                     self.close_code, self.close_reason = CLOSE_TOO_BIG, "recording too long"
                     return
                 self.stats.on_frame()
-                await self.stt.send_audio(frame)
+                self._note_arrival(len(frame))
+                await self.stt.send_audio(frame)  # Deepgram first: it's the slow path
+                for window_end_s, prob in self.vad.process(frame):
+                    event = self.detector.feed(prob, window_end_s, self.vad.window_s)
+                    if isinstance(event, SpeechStarted):
+                        await self._on_speech_started()
+                    elif isinstance(event, TurnEnded):
+                        await self._on_turn_ended(event)
             elif message.get("text") is not None:
                 if parse_control(message["text"]).get("type") == "stop":
                     return
 
+    def _note_arrival(self, frame_bytes: int) -> None:
+        received = self._audio_end_s[-1] if self._audio_end_s else 0.0
+        self._audio_end_s.append(received + frame_bytes / BYTES_PER_SECOND)
+        self._arrived_at.append(time.monotonic())
+
+    def _clock_at(self, audio_s: float) -> float:
+        """Server clock time when the audio at `audio_s` reached us."""
+        i = bisect.bisect_left(self._audio_end_s, audio_s - 1e-6)
+        return self._arrived_at[min(i, len(self._arrived_at) - 1)]
+
+    # --- turns ------------------------------------------------------------
+
+    async def _on_speech_started(self) -> None:
+        self.turn_number += 1
+        await self._send({"type": "vad", "speaking": True, "turn": self.turn_number})
+
+    async def _on_turn_ended(self, event: TurnEnded) -> None:
+        n = self.turn_number
+        # speech_end is in the past (we needed the silence to know), so it
+        # is logged at the clock time that audio arrived, not now.
+        self.latency.mark(self.call_id, n, Event.SPEECH_END, at=self._clock_at(event.speech_end_s))
+        self.latency.mark(self.call_id, n, Event.TURN_END)
+        await self._send({"type": "vad", "speaking": False, "turn": n})
+
+        if self.waiting:  # previous turn still has no text: stop waiting for it
+            await self._complete_turn(reason="next turn ended")
+        self.waiting = WaitingTurn(number=n, speech_end_s=event.speech_end_s)
+        self.waiting.timeout = asyncio.create_task(self._finalize_timeout(n))
+        await self.stt.finalize()  # "give me final text for everything so far"
+
+    async def _finalize_timeout(self, number: int) -> None:
+        await asyncio.sleep(self.settings.finalize_timeout_ms / 1000)
+        if self.waiting and self.waiting.number == number:
+            log.warning("turn %d: no final text within %d ms", number, self.settings.finalize_timeout_ms)
+            await self._complete_turn(reason="timeout")
+
+    async def _complete_turn(self, reason: str) -> None:
+        turn, self.waiting = self.waiting, None
+        if turn.timeout and turn.timeout is not asyncio.current_task():
+            turn.timeout.cancel()
+        parts = list(self.final_texts)
+        if reason != "final" and self.latest_interim:
+            parts.append(self.latest_interim)  # best guess when no final came
+        self.final_texts.clear()
+        self.latest_interim = ""
+        text = " ".join(parts)
+
+        self.latency.mark(self.call_id, turn.number, Event.STT_FINAL)
+        # Log length only, never the words: callers to a clinic say names,
+        # dates of birth and symptoms. Logs are not the place for that.
+        log.info("turn %d complete via %s, %d chars", turn.number, reason, len(text))
+        await self._send({"type": "turn", "turn": turn.number, "text": text})
+
+    # --- transcripts in ---------------------------------------------------
+
     async def _pump_transcripts(self) -> None:
         async for t in self.stt.results():
+            if t.is_final:
+                if t.text:
+                    self.final_texts.append(t.text)
+                self.latest_interim = ""
+            else:
+                self.latest_interim = t.text
+
             if t.text:  # Deepgram sends empty results during silence
                 await self._send({
                     "type": "transcript",
@@ -172,6 +315,15 @@ class CallSession:
                     "is_final": t.is_final,
                     "speech_final": t.speech_final,
                 })
+
+            # An empty final still counts: it can be the one that covers
+            # speech_end (the words came in an earlier final).
+            if (
+                t.is_final
+                and self.waiting
+                and t.start + t.duration >= self.waiting.speech_end_s - COVER_TOLERANCE_S
+            ):
+                await self._complete_turn(reason="final")
 
     async def _send(self, data: dict) -> None:
         if self.client_gone:

@@ -2,22 +2,29 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>clinic-voice: live transcript</title>
+  <title>clinic-voice: turn detection</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem; }
     button { font-size: 1rem; padding: .5rem 1.25rem; margin-right: .5rem; }
     #status { margin-top: 1rem; font-family: ui-monospace, monospace; }
     #transcript { margin-top: 1.5rem; font-size: 1.15rem; line-height: 1.6; min-height: 3rem; }
     #interim { color: #888; }
+    #vad { margin-top: 1rem; font-weight: 600; }
+    #vad.speaking { color: #0a7d32; }
+    #turns { margin-top: 1.5rem; padding-left: 1.25rem; }
+    #turns li { margin-bottom: .4rem; }
   </style>
 </head>
 <body>
-  <h1>Step 3: live transcript</h1>
-  <p>Press Start and talk. Grey text is Deepgram's live guess; black text is final.</p>
+  <h1>Step 4: turn detection</h1>
+  <p>Press Start and talk. The server decides when you've finished each turn
+     (after about half a second of silence) and lists it below.</p>
   <button id="start">Start</button>
   <button id="stop" disabled>Stop</button>
   <div id="status">idle</div>
+  <div id="vad">listening</div>
   <div id="transcript"><span id="finals"></span> <span id="interim"></span></div>
+  <ol id="turns"></ol>
 
 <script>
 const SAMPLE_RATE = 16000;
@@ -28,6 +35,8 @@ const stopBtn = document.getElementById("stop");
 const statusEl = document.getElementById("status");
 const finalsEl = document.getElementById("finals");
 const interimEl = document.getElementById("interim");
+const vadEl = document.getElementById("vad");
+const turnsEl = document.getElementById("turns");
 
 let ctx, stream, ws, framesSent = 0;
 
@@ -67,6 +76,15 @@ startBtn.onclick = async () => {
         } else {
           interimEl.textContent = msg.text;
         }
+      } else if (msg.type === "vad") {
+        vadEl.textContent = msg.speaking ? "you're speaking" : "turn ended, getting text...";
+        vadEl.className = msg.speaking ? "speaking" : "";
+      } else if (msg.type === "turn") {
+        const li = document.createElement("li");
+        li.textContent = msg.text || "(no words heard)";  // textContent: untrusted text
+        turnsEl.appendChild(li);
+        finalsEl.textContent = interimEl.textContent = "";
+        vadEl.textContent = "listening";
       } else if (msg.type === "error") {
         setStatus(`error: ${msg.message}`);
       }
@@ -77,6 +95,8 @@ startBtn.onclick = async () => {
 
     framesSent = 0;
     finalsEl.textContent = interimEl.textContent = "";
+    turnsEl.textContent = "";
+    vadEl.textContent = "listening";
     node.port.onmessage = (e) => {
       if (ws.readyState !== WebSocket.OPEN) return;
       ws.send(e.data);

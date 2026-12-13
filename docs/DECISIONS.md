@@ -253,3 +253,65 @@ Still unexplained; step 4 does not depend on it.
 Deepgram drops "um"/"uh" from transcripts by default (`filler_words`
 off). Note for step 4: a filler is a sign the caller has NOT finished,
 so the turn logic may want to see them.
+
+---
+
+## D-007 Step 4: our own voice detection and turn ending (2026-12-13)
+
+**Context.** The server must decide by itself when the caller has finished
+a turn. This is the decision the brief says we must own, and it sets the
+zero point of every latency number.
+
+**Decision.**
+- **VAD:** Silero VAD v5 ONNX model (`models/silero_vad.onnx`, 2.2 MB,
+  MIT, SHA-256 in `models/README.md`) run with `onnxruntime` + `numpy`
+  through our own ~60-line wrapper. Input: 512 samples (32 ms) plus the
+  previous 64 samples as context; a (2, 1, 128) state carried between
+  windows. Our 20 ms frames are regrouped into 32 ms windows.
+- **Turn detector:** pure logic (no I/O), fed (probability, audio time):
+  - silent -> speaking when p >= 0.5 holds for >= 150 ms
+  - speaking -> "maybe ending" when p < 0.35
+  - "maybe ending" -> back to speaking if p >= 0.5 (a mid-sentence pause)
+  - "maybe ending" -> **turn ended** after 500 ms below 0.35
+  All four numbers are settings.
+- **Time:** the detector works in *audio time* (seconds into the stream),
+  so it is deterministic and testable. The session converts audio time to
+  the server clock using each frame's arrival time.
+- **speech_end = end of the last speech audio, not the moment we decide.**
+  The caller hears silence from when they stopped, so the 500 ms wait
+  counts against our latency budget. A new `turn_end` event records the
+  decision moment separately.
+- **Turn text:** on turn end, send Deepgram `{"type":"Finalize"}` (flush
+  text for audio already sent, stream stays open). The turn's text is the
+  finals collected since the last turn, complete once a final covers the
+  audio up to speech_end. If none arrives within 1 s, use what we have
+  (finals plus latest interim) and log a warning.
+- One Silero session per process (loading is slow); one VAD state per call.
+
+**Rejected.** Loudness threshold (noise counts as speech); WebRTC VAD
+(more false positives, unmaintained Python package); Deepgram endpointing
+(not ours, and late in our step 3 test); the official `silero-vad`
+package (pulls in PyTorch, hundreds of MB, for a 2 MB model); semantic
+end-of-turn models (later upgrade, see ALTERNATIVES); measuring latency
+from the decision moment (would hide our own 500 ms wait).
+
+**Risks.** Noise scored as speech keeps a turn open; very short "no" may
+fall under 150 ms; Finalize lost on a bad network (1 s cap); words spoken
+during the Finalize round trip can be attributed to the previous turn.
+VAD inference time is measured per window; above 5 ms it moves to a thread.
+
+**First live measurements (Chrome, 5 calls, 8 turns; n is small).**
+All 8 turns completed via a Deepgram final after Finalize (no timeouts).
+Short mid-sentence pause stayed one turn (Deepgram added a comma); a
+~1 s pause split into two turns; a quick "No." was detected as a turn.
+
+    ms after speech_end   p50    p95
+    turn_end              521    523    (500 ms wait + 32 ms window rounding)
+    stt_final             784   1439
+
+VAD inference live: p50 ~0.6 ms, max 2.3 ms per 32 ms window.
+
+**Finding.** Text arrives ~260 ms (p50) after we decide, because
+Finalize is only sent at the decision. p95 is already 1.44 s, over the
+whole 1.2 s budget, before any LLM or TTS. The order "wait 500 ms, THEN
+ask for text" puts two delays in series that could run in parallel.

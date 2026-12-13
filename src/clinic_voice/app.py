@@ -12,6 +12,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.staticfiles import StaticFiles
 
 from clinic_voice.config import Settings, get_settings
+from clinic_voice.latency import LatencyLog
 from clinic_voice.session import (
     CLOSE_POLICY_VIOLATION,
     CLOSE_UNSUPPORTED_DATA,
@@ -21,6 +22,7 @@ from clinic_voice.session import (
     is_valid_start,
 )
 from clinic_voice.stt import DeepgramStream
+from clinic_voice.vad import SileroVad, load_model
 
 log = logging.getLogger("clinic_voice")
 
@@ -36,19 +38,29 @@ def deepgram_factory(settings: Settings) -> SttClient:
     )
 
 
+def silero_factory() -> SileroVad:
+    # New per-call state on the one model session loaded at startup.
+    return SileroVad(app.state.vad_model)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Load settings before accepting any request. If a key is missing,
     # pydantic raises here and uvicorn exits with the field name.
-    get_settings()
+    settings = get_settings()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s %(message)s")
+    # Same fail-fast rule for the model: missing or swapped file = no start.
+    app.state.vad_model = load_model(settings.vad_model_path)
+    app.state.latency_log = LatencyLog(settings.latency_log_path)
     yield
+    app.state.latency_log.close()
 
 
 app = FastAPI(title="clinic-voice", lifespan=lifespan)
 # How each call gets its speech-to-text client. Tests replace this with a
 # fake so they never spend Deepgram credit.
 app.state.stt_factory = deepgram_factory
+app.state.vad_factory = silero_factory
 
 
 @app.get("/health")
@@ -82,7 +94,13 @@ async def audio_ws(ws: WebSocket) -> None:
         return
 
     # 2. The call itself.
-    await CallSession(ws, settings, app.state.stt_factory(settings)).run()
+    await CallSession(
+        ws,
+        settings,
+        stt=app.state.stt_factory(settings),
+        vad=app.state.vad_factory(),
+        latency=app.state.latency_log,
+    ).run()
 
 
 # Mounted last so /health and /ws/audio take priority over static files.

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import math
+import time
 import struct
 import wave
 
@@ -37,8 +38,11 @@ def tone_frame(index: int, hz: float = 440.0) -> bytes:
 class FakeStt:
     """Stands in for DeepgramStream. Emits `script` once audio starts."""
 
-    def __init__(self, script=(), connect_error=False, drop_after_first_frame=False):
+    def __init__(self, script=(), connect_error=False, drop_after_first_frame=False,
+                 final_on_finalize=None):
         self.script = list(script)
+        self.final_on_finalize = final_on_finalize  # text, or None = never answer
+        self.finalize_calls = 0
         self.connect_error = connect_error
         self.drop = drop_after_first_frame
         self.frames: list[bytes] = []
@@ -57,6 +61,13 @@ class FakeStt:
                 self._queue.put_nowait(t)
             if self.drop:
                 self._queue.put_nowait(SttError("deepgram dropped: 1011"))
+
+    async def finalize(self):
+        self.finalize_calls += 1
+        if self.final_on_finalize is not None:
+            sent_s = len(self.frames) * 0.02
+            self._queue.put_nowait(Transcript(self.final_on_finalize, is_final=True,
+                                              speech_final=False, start=0.0, duration=sent_s))
 
     async def finish(self):
         self.finished = True
@@ -100,15 +111,42 @@ def stt():
     app.state.stt_factory = real
 
 
+class FakeVad:
+    """One 'window' per 20 ms frame, with a scripted speech probability."""
+
+    window_s = 0.02
+
+    def __init__(self, probs=()):
+        self.probs = list(probs)
+        self.frames = 0
+        self.infer_ms = []
+
+    def process(self, frame):
+        p = self.probs[self.frames] if self.frames < len(self.probs) else 0.0
+        self.frames += 1
+        return [(self.frames * self.window_s, p)]
+
+
 @pytest.fixture
-def client(tmp_path, monkeypatch, stt):
+def vad():
+    holder = {"probs": []}
+    real = app.state.vad_factory
+    app.state.vad_factory = lambda: FakeVad(holder["probs"])
+    yield holder
+    app.state.vad_factory = real
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch, stt, vad):
     # The quiz's lru_cache problem, for real: get_settings() remembers the
     # first Settings it builds. Clear it so this test's env is used, and
     # clear again after so the next test doesn't inherit our tmp folder.
     monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-test-value")
     monkeypatch.setenv("GROQ_API_KEY", "gq-test-value")
     monkeypatch.setenv("RECORDINGS_DIR", str(tmp_path))
-    monkeypatch.setenv("MAX_RECORDING_SECONDS", "1")
+    monkeypatch.setenv("MAX_RECORDING_SECONDS", "5")
+    monkeypatch.setenv("LATENCY_LOG_PATH", str(tmp_path / "latency.jsonl"))
+    monkeypatch.setenv("FINALIZE_TIMEOUT_MS", "200")
     get_settings.cache_clear()
     with TestClient(app) as c:
         yield c
@@ -177,17 +215,17 @@ def test_odd_length_frame_closes_but_keeps_valid_file(client, tmp_path):
 
 
 def test_recording_is_capped(client, tmp_path):
-    # MAX_RECORDING_SECONDS=1 in the fixture; send 1.5 s.
+    # MAX_RECORDING_SECONDS=5 in the fixture; send 5.5 s.
     with connect(client) as ws:
         ws.send_text(START)
         with pytest.raises(WebSocketDisconnect) as exc:
-            for i in range(75):
+            for i in range(275):
                 ws.send_bytes(tone_frame(i))
             ws.receive_text()
     assert exc.value.code == 1009
     [path] = wavs(tmp_path)
     with wave.open(str(path)) as w:
-        assert w.getnframes() == 16000  # exactly the 1 s limit
+        assert w.getnframes() == 5 * 16000  # exactly the 5 s limit
 
 
 def test_frame_stats_gaps():
@@ -285,3 +323,89 @@ def test_stt_dropping_mid_call_ends_call_promptly(client, stt, tmp_path):
     [path] = wavs(tmp_path)
     with wave.open(str(path)) as w:
         assert w.getnframes() == FRAME_SAMPLES  # the audio we did get is kept, file valid
+
+
+# --- Step 4: turn detection (fake VAD scores, fake STT) ---
+
+SPEECH_THEN_QUIET = [0.0] * 5 + [0.9] * 25 + [0.0] * 30  # quiet, 0.5 s speech, quiet
+
+
+def read_latency(tmp_path):
+    return [json.loads(line) for line in (tmp_path / "latency.jsonl").read_text().splitlines()]
+
+
+def stream_frames(ws, n):
+    for i in range(n):
+        ws.send_bytes(tone_frame(i))
+
+
+def test_turn_detected_finalized_and_logged(client, stt, vad, tmp_path):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me for Thursday."}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, 30)  # quiet + speech: speech ends at frame 30
+        time.sleep(0.3)        # real gap between the last speech and the quiet
+        for i in range(30, len(SPEECH_THEN_QUIET)):
+            ws.send_bytes(tone_frame(i))
+        speaking = ws.receive_json()
+        stopped = ws.receive_json()
+        final_shown = ws.receive_json()   # the transcript itself, for the live view
+        turn = ws.receive_json()
+        ws.send_text(STOP)
+
+    assert speaking == {"type": "vad", "speaking": True, "turn": 1}
+    assert stopped == {"type": "vad", "speaking": False, "turn": 1}
+    assert final_shown["text"] == "Book me for Thursday."
+    assert turn == {"type": "turn", "turn": 1, "text": "Book me for Thursday."}
+    assert stt.made[0].finalize_calls == 1
+
+    rows = read_latency(tmp_path)
+    events = [r["event"] for r in rows]
+    assert events == ["speech_end", "turn_end", "stt_final"]
+    t = {r["event"]: r["t"] for r in rows}
+    # speech_end is when the last speech audio ARRIVED, not when we decided.
+    # The 0.3 s real-time gap must show up between them.
+    assert t["turn_end"] - t["speech_end"] >= 0.25
+    assert t["turn_end"] <= t["stt_final"]
+    assert {r["turn"] for r in rows} == {1}
+
+
+def test_turn_completes_on_timeout_with_best_text(client, stt, vad, tmp_path):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {
+        "script": [Transcript("book me", is_final=False, speech_final=False, start=0.0, duration=0.4)],
+        "final_on_finalize": None,  # Deepgram never answers the Finalize
+    }
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        msgs = [ws.receive_json() for _ in range(4)]
+        ws.send_text(STOP)
+    turn = next(m for m in msgs if m["type"] == "turn")
+    assert turn == {"type": "turn", "turn": 1, "text": "book me"}  # fell back to interim
+    assert [r["event"] for r in read_latency(tmp_path)] == ["speech_end", "turn_end", "stt_final"]
+
+
+def test_blip_is_not_a_turn(client, stt, vad, tmp_path):
+    vad["probs"] = [0.9] * 3 + [0.0] * 40  # 60 ms of "speech": a click
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(vad["probs"]))
+        ws.send_text(STOP)
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()  # no vad/turn messages: straight to close
+    assert stt.made[0].finalize_calls == 0
+    assert not (tmp_path / "latency.jsonl").exists() or read_latency(tmp_path) == []
+
+
+def test_two_turns_get_two_numbers(client, stt, vad, tmp_path):
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "yes"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(vad["probs"]))
+        msgs = [ws.receive_json() for _ in range(8)]
+        ws.send_text(STOP)
+    assert [m["turn"] for m in msgs if m["type"] == "turn"] == [1, 2]
+    assert [r["turn"] for r in read_latency(tmp_path) if r["event"] == "speech_end"] == [1, 2]

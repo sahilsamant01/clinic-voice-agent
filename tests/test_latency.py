@@ -102,7 +102,8 @@ def test_report_numbers_and_incomplete_turns(tmp_path):
     assert "3 complete, 1 incomplete, 1 unreadable lines" in text
     assert "turn latency p95 = 1500 ms, target < 1200 ms: FAIL" in text
     stt_row = next(line for line in text.splitlines() if line.startswith("stt_final"))
-    assert stt_row.split() == ["stt_final", "3", "300", "300", "300"]
+    # Stage rows include the interrupted turn 4: it still measured STT.
+    assert stt_row.split() == ["stt_final", "4", "300", "300", "300"]
 
 
 def test_report_passes_when_fast(tmp_path):
@@ -124,3 +125,19 @@ def test_same_turn_number_in_two_sessions_is_two_turns(tmp_path):
     write_turn(log, clock, "b", 1, start=1.0, offsets_ms={Event.PLAYBACK_STARTED: 700})
     log.close()
     assert "2 complete" in report(load(path))
+
+
+def test_report_shows_stages_before_any_turn_is_complete(tmp_path):
+    clock = FakeClock()
+    path = tmp_path / "lat.jsonl"
+    log = LatencyLog(path, clock=clock)
+    for turn in (1, 2):
+        write_turn(log, clock, "s1", turn, start=turn * 10.0,
+                   offsets_ms={Event.TURN_END: 510, Event.STT_FINAL: 600 + turn * 100})
+    log.close()
+    text = report(load(path))
+    print(text)
+    assert "0 complete, 2 incomplete" in text
+    turn_end = next(l for l in text.splitlines() if l.startswith("turn_end"))
+    assert turn_end.split() == ["turn_end", "2", "510", "510", "510"]
+    assert "no complete turns yet" in text

@@ -2,6 +2,7 @@
 
 The whole protocol we use:
   us -> Deepgram   binary frames: 16 kHz 16-bit mono PCM
+  us -> Deepgram   {"type": "Finalize"}: "give me final text for what you have"
   us -> Deepgram   {"type": "CloseStream"}: "no more audio, flush and close"
   Deepgram -> us   {"type": "Results", ...}: a transcript (interim or final)
   Deepgram -> us   other types (Metadata, ...): ignored for now
@@ -109,6 +110,14 @@ class DeepgramStream:
         self._sent_at.append(self._clock())
         try:
             await self._ws.send(frame)
+        except websockets.exceptions.ConnectionClosed as e:
+            raise SttError(f"deepgram closed mid-call: {e.rcvd}") from None
+
+    async def finalize(self) -> None:
+        """Ask Deepgram for final text for all audio sent so far, now.
+        Unlike CloseStream, the stream stays open for the next turn."""
+        try:
+            await self._ws.send(json.dumps({"type": "Finalize"}))
         except websockets.exceptions.ConnectionClosed as e:
             raise SttError(f"deepgram closed mid-call: {e.rcvd}") from None
 
