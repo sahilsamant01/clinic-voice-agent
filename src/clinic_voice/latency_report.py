@@ -1,0 +1,114 @@
+"""Read logs/latency.jsonl and print p50/p95 per pipeline stage.
+
+Run:  uv run python -m clinic_voice.latency_report [path]
+
+Every number is "milliseconds after the caller stopped talking"
+(speech_end). The last row, playback_started, is the full turn latency:
+the number the 1.2 s p95 target is about.
+"""
+
+import json
+import math
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from clinic_voice.latency import Event
+
+TARGET_P95_MS = 1200.0
+
+TurnKey = tuple[str, int]  # (session, turn)
+
+
+@dataclass
+class LoadedLog:
+    turns: dict[TurnKey, dict[Event, float]] = field(default_factory=dict)
+    bad_lines: int = 0
+
+
+def load(path: Path) -> LoadedLog:
+    """Group events by (session, turn). First occurrence of an event wins."""
+    turns: dict[TurnKey, dict[Event, float]] = defaultdict(dict)
+    bad = 0
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                key = (str(row["session"]), int(row["turn"]))
+                event = Event(row["event"])
+                t = float(row["t"])
+            except (ValueError, KeyError, TypeError):
+                # A half-written last line after a crash lands here.
+                bad += 1
+                continue
+            turns[key].setdefault(event, t)
+    return LoadedLog(turns=dict(turns), bad_lines=bad)
+
+
+def is_complete(events: dict[Event, float]) -> bool:
+    return Event.SPEECH_END in events and Event.PLAYBACK_STARTED in events
+
+
+def percentile(values: list[float], p: float) -> float:
+    """Nearest-rank percentile: always returns one of the real values.
+
+    Sort, then take the value at rank ceil(p% of n). For 20 values,
+    p95 is the 19th: the second-worst turn.
+    """
+    if not values:
+        raise ValueError("no values")
+    ordered = sorted(values)
+    rank = max(1, math.ceil(p / 100 * len(ordered)))
+    return ordered[rank - 1]
+
+
+def report(log: LoadedLog) -> str:
+    complete = {k: ev for k, ev in log.turns.items() if is_complete(ev)}
+    incomplete = len(log.turns) - len(complete)
+
+    lines = [
+        f"turns: {len(complete)} complete, {incomplete} incomplete, "
+        f"{log.bad_lines} unreadable lines",
+    ]
+    if not complete:
+        lines.append("no complete turns to report")
+        return "\n".join(lines)
+
+    lines.append("")
+    lines.append(f"{'ms after speech_end':<22}{'n':>5}{'p50':>8}{'p95':>8}{'max':>8}")
+    for event in list(Event)[1:]:  # skip SPEECH_END itself (always 0)
+        ms = [
+            (ev[event] - ev[Event.SPEECH_END]) * 1000
+            for ev in complete.values()
+            if event in ev
+        ]
+        if not ms:
+            lines.append(f"{event.value:<22}{0:>5}{'-':>8}{'-':>8}{'-':>8}")
+            continue
+        lines.append(
+            f"{event.value:<22}{len(ms):>5}{percentile(ms, 50):>8.0f}"
+            f"{percentile(ms, 95):>8.0f}{max(ms):>8.0f}"
+        )
+
+    turn_ms = [(ev[Event.PLAYBACK_STARTED] - ev[Event.SPEECH_END]) * 1000 for ev in complete.values()]
+    p95 = percentile(turn_ms, 95)
+    verdict = "PASS" if p95 < TARGET_P95_MS else "FAIL"
+    lines.append("")
+    lines.append(f"turn latency p95 = {p95:.0f} ms, target < {TARGET_P95_MS:.0f} ms: {verdict}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str]) -> int:
+    path = Path(argv[1]) if len(argv) > 1 else Path("logs/latency.jsonl")
+    if not path.exists():
+        print(f"no log at {path}", file=sys.stderr)
+        return 1
+    print(report(load(path)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

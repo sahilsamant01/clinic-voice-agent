@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     recordings_dir: Path = Path("recordings")
     # Cap per recording so a client cannot fill the disk.
     max_recording_seconds: int = Field(default=600, gt=0)
+    # Per-turn latency events (step 2). Gitignored.
+    latency_log_path: Path = Path("logs/latency.jsonl")
 
 
 @lru_cache

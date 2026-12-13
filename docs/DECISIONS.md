@@ -105,3 +105,46 @@ the sound you made, before any STT. Verified by ear.
   must be fixed before step 3, when a connection starts spending
   Deepgram credit.
 - Firefox may refuse a 16 kHz AudioContext with a mic source. Chrome only.
+
+---
+
+## D-004 Step 2: per-turn latency log and report (2026-12-13)
+
+**Context.** CONSTRAINTS says instrument latency on every audio-path change.
+Build the measuring tool before the stages it measures, so each later step
+is measured from its first run. Target: p95 turn latency under 1.2 s.
+
+**Decision.**
+- `LatencyLog.mark(session, turn, event)` appends one JSON line:
+  `{"session": ..., "turn": ..., "event": ..., "t": ...}` to
+  `logs/latency.jsonl`. Line-buffered, so each line is on disk as soon as
+  it is written; a crash loses at most the line being written.
+- Event names are a fixed list (an Enum), in pipeline order:
+  `speech_end, stt_final, llm_first_token, first_sentence, tts_first_byte,
+  audio_sent, playback_started`. A typo raises an error instead of
+  silently creating a new event nobody reports on.
+- Clock: `time.monotonic()`. It never jumps (wall clock can, on NTP sync),
+  but its values only mean something inside one process. So turns are
+  grouped by session, and a session never spans two processes.
+- Turn latency = `playback_started - speech_end`. The browser will report
+  playback start; the server stamps it on arrival, so it includes the
+  one-way trip from browser to server (well under 1 ms on localhost; on a
+  real network that must be measured, not assumed).
+- Report (`python -m clinic_voice.latency_report`): for each event,
+  milliseconds after `speech_end`, with n, p50, p95 and max. Turns missing
+  `speech_end` or `playback_started` are counted as incomplete, never
+  silently dropped. First occurrence of an event in a turn wins.
+- Percentiles use the nearest-rank method: the answer is always a real
+  measured turn, never an interpolated value that never happened.
+
+**Rejected.**
+- Averages: one 4 s turn hides behind twenty fast ones. Callers remember
+  the slow turn.
+- `time.time()`: can jump backwards or forwards mid-call.
+- A database or metrics service (Prometheus, OpenTelemetry): right for
+  production, too much for one laptop. JSONL can be loaded into either later.
+- Writing the whole log at the end of a session: a crash loses everything,
+  and crashes are exactly the sessions we most want to see.
+
+**Limits to say out loud.** p95 from 30 turns is roughly "the second-worst
+turn". It is noisy. The eval set needs enough turns for p95 to settle.

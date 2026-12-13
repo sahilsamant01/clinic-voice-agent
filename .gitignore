@@ -13,3 +13,6 @@ venv/
 
 # Local audio recordings from the capture page
 recordings/
+
+# Latency logs (local measurements)
+logs/
