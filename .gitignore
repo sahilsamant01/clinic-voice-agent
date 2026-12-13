@@ -7,3 +7,6 @@ venv/
 .DS_Store
 *.wav
 *.mp3
+
+# Template with empty values is safe to commit
+!.env.example

@@ -1,0 +1,28 @@
+"""Settings loaded from the environment and .env, validated at startup.
+
+Why this shape:
+- Fail fast: a missing key stops the server at boot, not mid-call.
+- SecretStr: printing settings (or a traceback that includes them) shows
+  '**********' instead of the key. Read the real value with
+  .get_secret_value() only at the point of use.
+"""
+
+from functools import lru_cache
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # min_length=1: a blank line like 'GROQ_API_KEY=' (as in .env.example)
+    # must fail at boot, not turn into a 401 on the first call.
+    deepgram_api_key: SecretStr = Field(min_length=1)
+    groq_api_key: SecretStr = Field(min_length=1)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """One Settings instance per process. Cached so .env is read once."""
+    return Settings()
