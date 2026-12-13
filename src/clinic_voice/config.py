@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     # Web pages allowed to open the audio WebSocket (D-005). Exact match.
     # Set as JSON in .env, e.g. ALLOWED_ORIGINS='["http://localhost:8001"]'
     allowed_origins: list[str] = ["http://localhost:8000", "http://127.0.0.1:8000"]
+    # Speech-to-text (D-006). URL is a setting so tests can point at a fake.
+    deepgram_url: str = "wss://api.deepgram.com/v1/listen"
+    deepgram_model: str = "nova-3"
 
 
 @lru_cache

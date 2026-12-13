@@ -182,3 +182,74 @@ not malicious programs. Twilio Media Streams will need its own
 authentication (request signature check), not this.
 
 Running on another port or host means updating `ALLOWED_ORIGINS`.
+
+---
+
+## D-006 Step 3: stream audio to Deepgram, show live transcripts (2026-12-13)
+
+**Context.** First paid service. Goal: words you say appear on the page,
+interim guesses first, then final text. No turn logic yet (step 4).
+
+**Decision.**
+- Client: our own `DeepgramStream` over the raw `websockets` library,
+  `wss://api.deepgram.com/v1/listen`, header `Authorization: Token <key>`.
+  Params: `model=nova-3, encoding=linear16, sample_rate=16000, channels=1,
+  interim_results=true, smart_format=true, endpointing=300`.
+- Per call: one Deepgram connection, opened after the browser's `start`
+  message is valid and closed when the call ends. Two concurrent loops:
+  browser to (WAV + Deepgram), and Deepgram to browser.
+- End of call: send `{"type":"CloseStream"}` so Deepgram flushes the last
+  words, wait at most 5 s for it, then close regardless.
+- The browser receives `{"type":"transcript","text","is_final","speech_final"}`.
+  It never sees the key or talks to Deepgram directly.
+- If Deepgram refuses or drops: browser gets a generic
+  `{"type":"error","message":"speech service unavailable"}` and close 1011;
+  the real reason (HTTP status) goes only to the server log.
+- Measurement: **transcript lag** = (time since first audio sent) minus
+  (end of the transcribed audio, from Deepgram's `start + duration`).
+  How far the text runs behind the voice. p50/p95 logged per call for
+  interim and final results.
+- The STT client is created through a factory stored on the app, so tests
+  swap in a fake and never call Deepgram.
+
+**Rejected.**
+- Deepgram Python SDK: fewer lines, but it hides the protocol we must be
+  able to explain, and its major versions have broken APIs repeatedly.
+  The protocol we use is four message types.
+- Deepgram Flux (a model that also decides end of turn): it would make the
+  turn decision for us, which the brief says we must own. Worth measuring
+  as a baseline later, noted in ALTERNATIVES.
+- Browser connects to Deepgram directly: puts the key in the page.
+- KeepAlive messages: Deepgram closes after ~12 s without audio, but the
+  browser streams continuously (silence is still audio), and so will
+  Twilio. Needed only if we ever pause sending.
+
+**Cost.** $0.0048 to $0.0077 per audio minute (sources disagree whether a
+promo is still on; plan with the higher). Capped by `max_recording_seconds`
+(600 s, about $0.08 per call worst case).
+
+**Correction after first real run (same day).** The first lag formula
+("time since first frame sent" minus audio covered) gave **negative** lag
+(-745 ms). Cause: the server connects to Deepgram (~0.9 s) before reading
+audio, so the first ~0.9 s of audio queues up and is sent in a burst,
+faster than real time, breaking the formula's real-time assumption.
+Lag is now "now minus when we sent the last frame this text covers"
+(Deepgram + network only), and connect time is logged on its own.
+
+**First measurements** (one 4.6 s recording, n is tiny, not a benchmark):
+connect 881 ms; interim lag p50 501 / p95 813 ms; the only final result
+arrived 1177 ms after its audio, and only after we sent CloseStream.
+Speech ended at 2.8 s in the recording, but Deepgram sent no is_final or
+speech_final in the 1.8 s of quiet that followed. Cause not yet known.
+Implications for step 4: (1) open the Deepgram connection before the
+caller speaks; (2) do not rely on Deepgram's finals to end a turn: our own
+VAD decides, and we may need to act on interim text.
+
+**Live mic runs (Chrome, two calls of 8.2 s and 10.1 s).** connect 848 / 829 ms;
+interim lag p50 274 / 287 ms; final lag p50 306 / 308 ms, p95 597 / 320 ms;
+two finals per call arrived **during** speech this time. So "no final
+until CloseStream" above was specific to that short clip, not a rule.
+Still unexplained; step 4 does not depend on it.
+Deepgram drops "um"/"uh" from transcripts by default (`filler_words`
+off). Note for step 4: a filler is a sign the caller has NOT finished,
+so the turn logic may want to see them.
