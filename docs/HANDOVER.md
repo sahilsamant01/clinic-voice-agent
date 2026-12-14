@@ -77,10 +77,12 @@ the LLM, TTS first byte ~350 ms after the first sentence.
 6. STT mishears names ("Sam Nguyen" -> "Sam Gooyan", "Priya Shah" -> "Priyasha").
    The agent forgot to ask for a name after the caller changed topic:
    booking state must live in code (B3/B4).
-7. Groq free tier for qwen: **100 requests a DAY** (header
-   x-ratelimit-limit-requests). A full scripted run uses ~30. Check
-   x-ratelimit-remaining-requests before a run. On 2026-12-14 the cap ran out
-   and the B2 JSON run was 27/29 rate-limited (numbers meaningless).
+7. Groq free tier for qwen has two daily caps: **200K tokens a day** (rolling
+   24 h; shown only in the 429 body, not the headers) and 100 requests a day.
+   Each turn sends ~800-900 tokens; a full scripted run uses ~30 requests /
+   ~27K tokens. Check with ONE full-size request before a run. On 2026-12-14
+   the token cap ran out: the B2 JSON runs (6 calls, then 2) were almost all
+   429 fallbacks, so their numbers are meaningless.
 8. JSON replies come from Groq in one piece (no streaming inside a reply).
    Probe says similar speed for short replies; the B2 run must confirm.
 
