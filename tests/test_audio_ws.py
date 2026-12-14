@@ -73,8 +73,10 @@ class FakeStt:
             text = text.pop(0) if text else None
         if text is not None:
             sent_s = len(self.frames) * 0.02
-            self._queue.put_nowait(Transcript(text, is_final=True,
-                                              speech_final=False, start=0.0, duration=sent_s))
+            # A tuple: several finals for one Finalize, as Deepgram can send.
+            for piece in (text if isinstance(text, tuple) else (text,)):
+                self._queue.put_nowait(Transcript(piece, is_final=True,
+                                                  speech_final=False, start=0.0, duration=sent_s))
 
     async def finish(self):
         self.finished = True
@@ -652,6 +654,7 @@ def one_turn(client, stt, vad, text="Book me for Thursday.", done="reply_done"):
     return msgs
 
 
+@pytest.mark.settings(speculative_start=False)  # the plain path; hidden replies have their own tests
 def test_reply_streams_to_page_after_turn(client, stt, vad, llm, tmp_path):
     msgs = one_turn(client, stt, vad)
     kinds = [m["type"] for m in msgs]
@@ -1045,21 +1048,19 @@ def test_adopted_guess_puts_the_final_text_in_history(client, stt, vad, llm, tts
 
 
 @pytest.mark.settings(speculative_start=True)
-def test_wrong_guess_is_thrown_away_and_the_final_text_answered(client, stt, vad, llm, tts, caplog, tmp_path):
+def test_live_text_alone_never_starts_a_hidden_reply(client, stt, vad, llm, tts, caplog, tmp_path):
+    # D-013 follow-up: live (interim) text is too late to be complete.
+    # Only final text that covers the end of speech starts one (D-015).
     caplog.set_level(logging.INFO, logger="clinic_voice")
     vad["probs"] = SPEECH_THEN_QUIET
-    stt.kwargs = {"script": [interim("book me")], "final_on_finalize": "Book me for Thursday."}
+    stt.kwargs = {"script": [interim("book me for Thursday")], "final_on_finalize": None}
     msgs = one_turn_call(client)
+    assert "'started': 0" in caplog.text
     fake = llm["made"][0]
-    assert len(fake.calls) == 2
-    assert fake.calls[0][-1] == {"role": "user", "content": "book me"}            # the guess
-    assert fake.calls[1][-1] == {"role": "user", "content": "Book me for Thursday."}
-    assert "'mismatched': 1" in caplog.text
-    # The thrown-away guess was never heard: one greeting, one reply.
-    assert tts["made"][0].spoken == [GREETING, "Sure, what time?"]
+    assert len(fake.calls) == 1                                  # the normal reply only
     assert [m["text"] for m in msgs if m["type"] == "reply_delta"] == ["Sure, ", "what time?"]
     marks = [r["event"] for r in read_latency(tmp_path) if r["turn"] == 1]
-    assert marks.count("llm_first_token") == 1                # the guess left no timing behind
+    assert marks.count("llm_first_token") == 1
 
 
 @pytest.mark.settings(speculative_start=True)
@@ -1070,8 +1071,9 @@ def test_speaking_again_discards_the_guess_without_counting_as_interruption(
     vad["probs"] = [0.0] * 5 + [0.9] * 15 + [0.0] * 15 + [0.9] * 15 + [0.0] * 30
     stt.kwargs = {"script": [interim("I want")], "final_on_finalize": ["I want", "a booking"]}
     one_turn_call(client, vad["probs"])
-    # The pause's guess is dropped, and a fresh one starts at the next pause.
-    assert "speculation={'started': 2, 'adopted': 0, 'mismatched': 1, 'resumed': 1}" in caplog.text
+    # The first pause's hidden reply is dropped; the second pause's final
+    # covers everything said, so its hidden reply is adopted.
+    assert "speculation={'started': 2, 'adopted': 1, 'mismatched': 0, 'resumed': 1}" in caplog.text
     assert "barged in" not in caplog.text
     assert llm["made"][0].calls[-1][-1] == {"role": "user", "content": "I want a booking"}
 
@@ -1083,3 +1085,34 @@ def test_switched_off_the_model_starts_only_after_the_final_text(client, stt, va
     one_turn_call(client)
     t = {r["event"]: r["t"] for r in read_latency(tmp_path) if r["turn"] == 1}
     assert t["llm_first_token"] >= t["stt_final"]
+
+
+
+def final(text, upto_s):
+    return Transcript(text, is_final=True, speech_final=False, start=0.0, duration=upto_s)
+
+
+@pytest.mark.settings(speculative_start=True)
+def test_final_text_mid_speech_does_not_start_a_hidden_reply(client, stt, vad, llm, tts, caplog):
+    # Deepgram can finalize part of a sentence while the caller is still
+    # talking. Only a final during a PAUSE that covers the speech counts.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"script": [final("Book me", 0.2)], "final_on_finalize": "for Thursday."}
+    one_turn_call(client)
+    assert "speculation={'started': 1, 'adopted': 1, 'mismatched': 0, 'resumed': 0}" in caplog.text
+    assert llm["made"][0].calls[0][-1] == {"role": "user", "content": "Book me for Thursday."}
+
+
+@pytest.mark.settings(speculative_start=True)
+def test_more_final_text_after_the_start_throws_the_hidden_reply_away(client, stt, vad, llm, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ("Book me", "for Thursday.")}  # two finals, one Finalize
+    msgs = one_turn_call(client)
+    assert "'mismatched': 1" in caplog.text
+    fake = llm["made"][0]
+    assert fake.calls[0][-1] == {"role": "user", "content": "Book me"}
+    assert fake.calls[-1][-1] == {"role": "user", "content": "Book me for Thursday."}
+    assert tts["made"][0].spoken == [GREETING, "Sure, what time?"]   # the stale one never spoke
+    assert [m["text"] for m in msgs if m["type"] == "reply_delta"] == ["Sure, ", "what time?"]

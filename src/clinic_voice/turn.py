@@ -129,6 +129,12 @@ class TurnDetector:
 
         return None
 
+    @property
+    def pause_started_s(self) -> float | None:
+        """Audio time the current pause began, while the caller is quiet but
+        the turn has not ended yet; otherwise None (D-015)."""
+        return self._quiet_since_s if self.state is State.ENDING else None
+
     def _check_pending(self, now_s: float) -> SpeechStarted | None:
         c = self.config
         needed = c.barge_in_min_speech_s if self.agent_has_floor else c.min_speech_s

@@ -17,7 +17,7 @@ below finishes before its next `await`.
 
 A turn, start to finish:
   1. VAD + TurnDetector: SpeechStarted          -> page shows "speaking"
-  2. VAD + TurnDetector: SilenceHeld (200 ms)   -> send Deepgram Finalize early
+  2. VAD + TurnDetector: SilenceHeld (100 ms)   -> send Deepgram Finalize early
      (D-008): the text is worked on during the rest of our silence wait
   3. VAD + TurnDetector: TurnEnded              -> log speech_end, turn_end;
      if finals already cover speech_end: done   -> log stt_final, send text
@@ -29,8 +29,9 @@ A turn, start to finish:
   6. the reply's first sentence is complete     -> speak it (Aura), the rest at the
                                                    end; audio to the page; the page
                                                    says when sound starts (D-010)
-  *. at 200 ms of silence, if speculative_start -> start the LLM on a GUESS of
-     the words, hidden; adopt it if the final text matches, else discard (D-013)
+  *. final text arrives during the pause, covering  -> if speculative_start, start
+     the end of speech (Finalize at 100 ms, D-014)     the reply hidden; adopt it if
+                                                       the turn's text matches (D-013/15)
   *. the caller starts talking while the agent  -> barge-in: stop the reply, the
      has the floor (stricter: 250 ms of speech)    speech and the page at once; keep
                                                    only what was heard (D-011)
@@ -345,7 +346,6 @@ class CallSession:
                         await self._on_speech_started(event)
                     elif isinstance(event, SilenceHeld):
                         self.early_finalizes += 1
-                        self._start_guess()  # before finalize: uses what we have now
                         await self.stt.finalize()  # get text DURING the wait (D-008)
                     elif isinstance(event, SpeechResumed):
                         if self.guess:  # it was a pause: the guess is stale
@@ -448,16 +448,23 @@ class CallSession:
 
     # --- replies (D-009) --------------------------------------------------
 
-    def _start_guess(self) -> None:
-        """Start a hidden reply on what we have heard so far (D-013)."""
-        if not self.settings.speculative_start or self.waiting or self.guess:
+    def _maybe_start_guess(self) -> None:
+        """A final arrived. If the caller is mid-pause and the finals now
+        cover everything they said, start a hidden reply on that exact text
+        (D-015). Live (interim) text is never used: it arrives too late to
+        be complete (D-013 follow-up)."""
+        pause_s = self.detector.pause_started_s
+        if (not self.settings.speculative_start or self.guess or self.waiting
+                or pause_s is None or not self._covered(pause_s)):
             return
-        guess_text = " ".join([*self.final_texts, self.latest_interim]).strip()
+        guess_text = " ".join(self.final_texts).strip()
         if not guess_text:
             return
-        window = self.history[-(2 * self.settings.llm_history_turns - 2):]
+        # Same window as a normal reply: the last 2N-1 entries ending with the
+        # caller. (Slicing history by 2N-2 first broke at N=1: [-0:] is ALL.)
+        with_caller = [*self.history, {"role": "user", "content": guess_text}]
         messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                    *for_model([*window, {"role": "user", "content": guess_text}])]
+                    *for_model(with_caller[-(2 * self.settings.llm_history_turns - 1):])]
         gate = asyncio.Event()
         n = self.turn_number
         self.guess = Guess(n, words(guess_text), gate,
@@ -743,6 +750,8 @@ class CallSession:
                     "speech_final": t.speech_final,
                 })
 
+            if t.is_final:
+                self._maybe_start_guess()
             # An empty final still counts: it can be the one that covers
             # speech_end (the words came in an earlier final).
             if t.is_final and self.waiting and self._covered(self.waiting.speech_end_s):

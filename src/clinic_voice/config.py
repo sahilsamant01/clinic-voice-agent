@@ -42,11 +42,11 @@ class Settings(BaseSettings):
     turn_silence_ms: int = Field(default=500, gt=0)
     # Ask Deepgram for final text after this much quiet, during the wait
     # (D-008). 0 = off (only ask when the turn has ended).
-    early_finalize_ms: int = Field(default=200, ge=0)
+    early_finalize_ms: int = Field(default=100, ge=0)  # D-014 (was 200, D-008)
     # Speech must last this long to interrupt the agent (D-011).
     barge_in_min_speech_ms: int = Field(default=250, gt=0)
     # Start the LLM on a guess at the caller's words during the silence wait (D-013).
-    speculative_start: bool = False  # off until the match rate is fixed (D-013 results)
+    speculative_start: bool = True  # D-015: starts on final text; 49/49 adopted in scripted runs
     # After a turn ends: how long to wait for Deepgram's final text.
     finalize_timeout_ms: int = Field(default=1000, gt=0)
     # LLM replies (D-009). Fallback model: openai/gpt-oss-20b with "low".

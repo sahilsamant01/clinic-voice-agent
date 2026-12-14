@@ -726,3 +726,77 @@ differences lowering the match rate (measured by the counts).
   duration), not at a fixed 200 ms; still one guess per pause, so Groq
   free limits hold. Rolling guesses (re-guess on every new interim) were
   rejected: up to 3x Groq calls would break 30 RPM / 8K TPM.
+
+**D-013 follow-up: guess when live text covers the end of speech? No-go (2026-12-14).**
+Probe: 12 scripted lines streamed straight to Deepgram in real time, Finalize at 200 ms
+of silence as the app does (~0.3 cents). Live (interim) text that covers the end of
+speech arrived within 400 ms on **1 of 12** lines; on 9 lines it never came before the
+final. Deepgram does not send a fresh interim during the silence: the final, which
+arrives ~460-500 ms after speech end (~270 ms after Finalize), is the first complete
+text. So no guess based on live text can be both early and complete. Not built.
+What the probe does suggest: the final's timing is driven by WHEN we send Finalize.
+
+## D-014 Finalize at 100 ms of silence, not 200 (2026-12-14)
+
+**Context.** D-013 follow-up: the final text arrives ~270 ms after we send
+Finalize, so its timing is ours to choose. At 200 ms (D-008) it lands ~500 ms
+after speech end, usually just after the turn ends (~520 ms).
+
+**Probe** (12 scripted lines incl. mid-sentence pauses, Finalize at every
+pause as the app does, ~0.6 cents): word errors 8/75 at 200 ms and 8/75 at
+100 ms (the same formatting/name errors); final arrival median 502 -> 403 ms;
+mid-sentence finalizes 9 -> 12 with no accuracy cost; one slow final
+(1223 ms) at 100 ms, watched for in the runs.
+
+**Decision.** `early_finalize_ms` 200 -> 100. Expected ~40 ms off turn
+latency on its own (the final is there before the turn ends), and it is
+the base for D-015 (start the hidden reply on that final text).
+
+**Risks.** `say` voices pause cleanly; real callers' pauses are noisier, so
+real mid-sentence finalizes may be more frequent. Watch live accuracy.
+
+## D-015 Start the hidden reply on final text, not a guess (2026-12-14)
+
+**Context.** D-013's guesses (interim text at 200 ms of silence) matched only
+~26%. Interim text is never complete before the final (D-013 follow-up), and
+with Finalize at 100 ms (D-014) the final lands ~400 ms after speech end,
+before the turn ends (~520 ms).
+
+**Decision.** Start the hidden reply when a final arrives *during a pause*
+and the finals *cover the end of speech* (`detector.pause_started_s`, the
+same coverage test the turn already uses). The text is the finals: exact,
+not a guess. Everything else from D-013 stays: hidden behind a gate, one per
+pause, dropped if the caller speaks again, adopted only if the turn's final
+words match (a second final can still arrive and change them).
+
+**Tests** cover: live text alone never starts one; a final mid-speech
+doesn't; a second final throws it away unseen; a resumed pause drops it and
+the next pause's is adopted. Deliberate breakages: adopt-anything, no
+pause/coverage check, ignore resume: all caught. "Use live text too" is an
+equivalent change (live text is cleared whenever a final arrives).
+
+**D-014 / D-015 results (2026-12-14), scripted runs.**
+
+| run | turn p50 | turn p95 | hidden replies | final-text timeouts |
+|---|---|---|---|---|
+| off, finalize 200 (D-013 baseline) | 1084 | 1589 | - | 0 |
+| off, finalize 100 (D-014) | 1108 | 1956 | - | 1 |
+| on, final text (D-015) #1 | 1068 | 2003 | 27 of 27 adopted | 3 |
+| on, final text (D-015) #2 | **990** | **1518** | 22 of 22 adopted | 0 |
+
+- **Match problem solved:** every hidden reply was adopted (49/49), none
+  thrown away, so no extra Groq calls at all (D-013's guesses: 26%).
+- p50 improved by 16-118 ms. D-014 alone was within noise (Groq varies more
+  than the ~40 ms it saves), but it is what makes D-015 possible.
+- **The p95 tail is a different problem:** final-text timeouts (the turn
+  waits the full 1000 ms). Most of them (5 of 7) had text already, so the
+  final arrived but was not counted as covering the end of speech. Likely a
+  coverage mismatch between our VAD's speech end and Deepgram's timestamps,
+  not Deepgram being slow. One timeout costs ~1000 ms, so 1-3 per run decide
+  p95. Next investigation.
+- **Decision:** `speculative_start` default **on**.
+- Turning it on by default exposed a D-013 bug: the hidden reply sliced
+  history by 2N-2 before adding the caller, so with a 1-turn limit the slice
+  was `[-0:]` (the whole history). Now it takes the last 2N-1 entries of
+  history-plus-caller, the same window as a normal reply. The existing
+  history-cap test caught it as soon as the feature ran by default.
