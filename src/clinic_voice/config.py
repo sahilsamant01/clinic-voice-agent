@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     # Speech must last this long to interrupt the agent (D-011).
     barge_in_min_speech_ms: int = Field(default=250, gt=0)
     # Start the LLM on a guess at the caller's words during the silence wait (D-013).
+    # Greet only after this much caller audio has arrived: the mic (and a
+    # Bluetooth headset's mode switch) is live by then (D-016).
+    greet_after_audio_ms: int = Field(default=500, ge=0)
+    greet_max_wait_ms: int = Field(default=2000, gt=0)
     speculative_start: bool = True  # D-015: starts on final text; 49/49 adopted in scripted runs
     # After a turn ends: how long to wait for Deepgram's final text.
     finalize_timeout_ms: int = Field(default=1000, gt=0)
@@ -60,6 +64,11 @@ class Settings(BaseSettings):
     # Spoken replies (D-010). Australian voices: aura-2-theia-en, aura-2-hyperion-en.
     tts_url: str = "wss://api.deepgram.com/v1/speak"
     tts_model: str = "aura-2-theia-en"
+    # Cap Aura's long silences (D-018). tts_max_pause_ms=0 turns this off.
+    tts_max_pause_ms: int = Field(default=250, ge=0)
+    # Opening silence is kept (400 > Aura's ~250 ms): it is the page's
+    # cushion while Aura's first audio trickles in (D-018 live test).
+    tts_max_lead_ms: int = Field(default=400, ge=0)
 
 
 @lru_cache

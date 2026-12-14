@@ -57,6 +57,7 @@ from clinic_voice.chunker import first_sentence
 from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError
+from clinic_voice.pauses import PauseCapper
 from clinic_voice.prompts import FALLBACK_REPLY, GO_AHEAD, GREETING, SYSTEM_PROMPT
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
@@ -168,6 +169,7 @@ class WaitingTurn:
     number: int
     speech_end_s: float
     timeout: asyncio.Task | None = None
+    finals_before: int = 0  # finals received when the turn ended (timeout diagnosis)
 
 
 class CallSession:
@@ -208,6 +210,8 @@ class CallSession:
         self.final_texts: list[str] = []  # finals since the last turn was sent
         self.latest_interim = ""
         self.finals_cover_s = 0.0  # audio time the final text reaches so far
+        self.finals_n = 0          # finals received this call
+        self.last_final_at = 0.0   # when the latest final arrived (monotonic)
         self.early_finalizes = 0
         self.waiting: WaitingTurn | None = None
         # Conversation for the LLM: alternating user / assistant messages.
@@ -230,6 +234,11 @@ class CallSession:
         self.pending_stop: tuple[int, int] | None = None  # (agent turn, caller turn) awaiting page report
         self.barge_context: dict[int, str] = {}  # caller turn -> what the agent was saying
         self.barge_ins = 0
+        self.empty_retries = 0
+        self.pauses = PauseCapper(EXPECTED_SAMPLE_RATE, settings.tts_max_pause_ms, settings.tts_max_lead_ms)
+        self.pause_turn: int | None = None  # the reply the pause filter is working on
+        self.mic_live = asyncio.Event()  # enough caller audio has arrived to greet (D-016)
+        self.greet_task: asyncio.Task | None = None
         # Speculative start (D-013): one hidden reply at most, for the turn in progress.
         self.guess: Guess | None = None
         self.guesses = {"started": 0, "adopted": 0, "mismatched": 0, "resumed": 0}
@@ -267,7 +276,7 @@ class CallSession:
         transcripts = asyncio.create_task(self._pump_transcripts())
         if self.tts:
             self.speech_task = asyncio.create_task(self._pump_speech())
-        await self._greet()
+        self.greet_task = asyncio.create_task(self._greet_when_mic_live())
         try:
             # Wait for WHICHEVER loop ends first. Normally the audio loop
             # (caller pressed stop or hung up). If the transcript loop ends
@@ -296,6 +305,7 @@ class CallSession:
                 pending.append(self.reply_task)
             if self.guess:
                 pending.append(self.guess.task)
+            pending.append(self.greet_task)
             if self.speech_task:
                 pending.append(self.speech_task)
             for task in pending:
@@ -308,9 +318,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "barge_ins=%d speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "barge_ins=%d empty_retries=%d pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.barge_ins, self.speech_during_playback, self.guesses,
+                self.early_finalizes, self.replies_cancelled, self.barge_ins, self.empty_retries, self.pauses.summary(), self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -338,6 +348,8 @@ class CallSession:
                     return
                 self.stats.on_frame()
                 self._note_arrival(len(frame))
+                if self._audio_end_s[-1] * 1000 >= self.settings.greet_after_audio_ms:
+                    self.mic_live.set()
                 await self.stt.send_audio(frame)  # Deepgram first: it's the slow path
                 for window_end_s, prob in self.vad.process(frame):
                     self.detector.agent_has_floor = self._agent_has_floor()
@@ -395,7 +407,7 @@ class CallSession:
 
         if self.waiting:  # previous turn still has no text: stop waiting for it
             await self._complete_turn(reason="next turn ended")
-        self.waiting = WaitingTurn(number=n, speech_end_s=event.speech_end_s)
+        self.waiting = WaitingTurn(number=n, speech_end_s=event.speech_end_s, finals_before=self.finals_n)
         if self._covered(event.speech_end_s):
             # The early Finalize already brought the text back: no waiting.
             await self._complete_turn(reason="already final")
@@ -406,7 +418,15 @@ class CallSession:
     async def _finalize_timeout(self, number: int) -> None:
         await asyncio.sleep(self.settings.finalize_timeout_ms / 1000)
         if self.waiting and self.waiting.number == number:
-            log.warning("turn %d: no final text within %d ms", number, self.settings.finalize_timeout_ms)
+            w = self.waiting
+            sent_s = self._audio_end_s[-1] if self._audio_end_s else 0.0
+            # Numbers only: where speech ended, how far final text reached,
+            # how much audio Deepgram had, and whether any final came at all.
+            log.warning(
+                "turn %d: no final text within %d ms (speech_end=%.2fs finals_cover=%.2fs audio_sent=%.2fs "
+                "finals_since_turn_end=%d last_final_ago=%dms)",
+                number, self.settings.finalize_timeout_ms, w.speech_end_s, self.finals_cover_s, sent_s,
+                self.finals_n - w.finals_before, (time.monotonic() - self.last_final_at) * 1000)
             await self._complete_turn(reason="timeout")
 
     async def _complete_turn(self, reason: str) -> None:
@@ -506,23 +526,30 @@ class CallSession:
         unspoken = ""          # reply text not yet sent to speech
         spoke_first = False
         try:
-            async for piece in self.llm.stream(messages):
-                if not parts:
-                    first_at = time.monotonic()
-                    if gate:
-                        await gate.wait()  # hidden until adopted
-                    # When the token really came: for an adopted guess, that
-                    # is before the turn ended. That gap is the gain.
-                    self.latency.mark(self.call_id, number, Event.LLM_FIRST_TOKEN, at=first_at)
-                parts.append(piece)
-                await self._send({"type": "reply_delta", "turn": number, "text": piece})
-                unspoken += piece
-                if not spoke_first and (split := first_sentence(unspoken)):
-                    # Speak sentence 1 now, while the LLM writes the rest.
-                    sentence, unspoken = split
-                    spoke_first = True
-                    self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
-                    await self._say(number, sentence)
+            for attempt in (1, 2):
+                async for piece in self.llm.stream(messages):
+                    if not parts:
+                        first_at = time.monotonic()
+                        if gate:
+                            await gate.wait()  # hidden until adopted
+                        # When the token really came: for an adopted guess, that
+                        # is before the turn ended. That gap is the gain.
+                        self.latency.mark(self.call_id, number, Event.LLM_FIRST_TOKEN, at=first_at)
+                    parts.append(piece)
+                    await self._send({"type": "reply_delta", "turn": number, "text": piece})
+                    unspoken += piece
+                    if not spoke_first and (split := first_sentence(unspoken)):
+                        # Speak sentence 1 now, while the LLM writes the rest.
+                        sentence, unspoken = split
+                        spoke_first = True
+                        self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
+                        await self._say(number, sentence)
+                if "".join(parts).strip() or attempt == 2:
+                    break
+                # Empty reply (seen live, cause unknown): ask once more before
+                # the fallback, which would sound like we misheard (D-017).
+                self.empty_retries += 1
+                log.warning("turn %d: empty reply; asking again", number)
         except LlmError as e:
             if gate:
                 await gate.wait()  # a failed guess speaks only if adopted
@@ -587,6 +614,19 @@ class CallSession:
         await self._send({"type": "reply_done", "turn": number, "text": GO_AHEAD})
         await self._say(number, GO_AHEAD)
 
+    async def _greet_when_mic_live(self) -> None:
+        """Greet once the caller's audio is flowing, so a headset switching
+        into mic mode doesn't swallow the first words (D-016)."""
+        if self.settings.greet_after_audio_ms:
+            try:
+                await asyncio.wait_for(self.mic_live.wait(), self.settings.greet_max_wait_ms / 1000)
+            except TimeoutError:
+                log.info("no caller audio within %d ms; greeting anyway", self.settings.greet_max_wait_ms)
+        if self.turn_number:
+            log.info("caller spoke first; no greeting")
+            return
+        await self._greet()
+
     async def _greet(self) -> None:
         """Turn 0: the agent speaks first."""
         self.reply_turn = 0
@@ -620,30 +660,43 @@ class CallSession:
             async for item in self.tts.events():
                 if isinstance(item, Flushed):
                     if self.speech_queue:
-                        chunk = self._open_chunk(self.speech_queue.popleft())
+                        number = self.speech_queue.popleft()
+                        if number == self.pause_turn:
+                            await self._send_audio(number, self.pauses.end())
+                        chunk = self._open_chunk(number)
                         if chunk:
                             chunk["done"] = True
                     continue
                 if not self.speech_queue:
                     continue  # nobody is waiting for this audio
                 number = self.speech_queue[0]
-                chunk = self._open_chunk(number)
-                if chunk:
-                    chunk["bytes"] += len(item)
-                if number not in self.audio_turns:
-                    self.audio_turns.add(number)
-                    self.last_audio_turn = number
-                    self.agent_playing = True  # on its way to the speaker
+                if number != self.pause_turn:
+                    self.pause_turn = number
+                    self.pauses.start_reply()
                     if self._timed(number):
                         self.latency.mark(self.call_id, number, Event.TTS_FIRST_BYTE)
-                    await self._send({"type": "audio_start", "turn": number})
-                    await self._send_bytes(item)
-                    if self._timed(number):
-                        self.latency.mark(self.call_id, number, Event.AUDIO_SENT)
-                else:
-                    await self._send_bytes(item)
+                await self._send_audio(number, self.pauses.feed(item))
         except TtsError as e:
             self._speech_failed(e)
+
+    async def _send_audio(self, number: int, data: bytes) -> None:
+        """Send reply audio (after the pause filter) and count what was sent:
+        the heard-text estimate needs the bytes the caller actually gets."""
+        if not data:
+            return
+        chunk = self._open_chunk(number)
+        if chunk:
+            chunk["bytes"] += len(data)
+        if number not in self.audio_turns:
+            self.audio_turns.add(number)
+            self.last_audio_turn = number
+            self.agent_playing = True  # on its way to the speaker
+            await self._send({"type": "audio_start", "turn": number})
+            await self._send_bytes(data)
+            if self._timed(number):
+                self.latency.mark(self.call_id, number, Event.AUDIO_SENT)
+        else:
+            await self._send_bytes(data)
 
     def _speech_failed(self, error: TtsError) -> None:
         log.error("tts failed mid-call, replies will be text only: %s", error)
@@ -735,6 +788,8 @@ class CallSession:
     async def _pump_transcripts(self) -> None:
         async for t in self.stt.results():
             if t.is_final:
+                self.finals_n += 1
+                self.last_final_at = time.monotonic()
                 if t.text:
                     self.final_texts.append(t.text)
                 self.latest_interim = ""

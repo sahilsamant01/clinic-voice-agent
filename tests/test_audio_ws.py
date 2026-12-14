@@ -150,8 +150,9 @@ class FakeLlm:
 
     model = "fake-model"
 
-    def __init__(self, pieces=("Sure, ", "what time?"), error=None, delay_s=0.0):
+    def __init__(self, pieces=("Sure, ", "what time?"), error=None, delay_s=0.0, empty_first=0):
         self.pieces = list(pieces)
+        self.empty_first = empty_first  # this many requests answer with nothing
         self.error = error
         self.delay_s = delay_s
         self.calls: list[list[dict]] = []   # the messages of each request
@@ -161,6 +162,8 @@ class FakeLlm:
 
     async def stream(self, messages):
         self.calls.append(messages)
+        if len(self.calls) <= self.empty_first:
+            return
         try:
             for piece in self.pieces:
                 if self.delay_s:
@@ -193,11 +196,13 @@ class FakeTts:
 
     CHUNK = 1280
 
-    def __init__(self, connect_error=False, drop_after_speaks=None, hold=False):
+    def __init__(self, connect_error=False, drop_after_speaks=None, hold=False, audio=None):
+        self.audio = audio          # per speak(): these chunks instead of the made-up ones
         self.connect_error = connect_error
         self.drop_after_speaks = drop_after_speaks  # fail mid-call after N speaks
         self.hold = hold            # keep audio back until release(): "still generating"
         self.spoken: list[str] = []
+        self.spoke_at: list[float] = []
         self.clears = 0
         self.closed = False
         self._held: list = []
@@ -209,11 +214,13 @@ class FakeTts:
 
     async def speak(self, text):
         self.spoken.append(text)
+        self.spoke_at.append(time.monotonic())
         if self.drop_after_speaks is not None and len(self.spoken) > self.drop_after_speaks:
             self._queue.put_nowait(TtsError("deepgram speak dropped: 1011"))
             return
         n = len(self.spoken)
-        items = [bytes([n % 256]) * self.CHUNK] * 2 + [Flushed(n - 1)]
+        chunks = self.audio if self.audio is not None else [bytes([n % 256]) * self.CHUNK] * 2
+        items = [*chunks, Flushed(n - 1)]
         if self.hold:
             self._held.extend(items)
         else:
@@ -270,6 +277,8 @@ def client(tmp_path, monkeypatch, stt, vad, llm, tts, request):
     monkeypatch.setenv("MAX_RECORDING_SECONDS", "5")
     monkeypatch.setenv("LATENCY_LOG_PATH", str(tmp_path / "latency.jsonl"))
     monkeypatch.setenv("FINALIZE_TIMEOUT_MS", "200")
+    monkeypatch.setenv("GREET_AFTER_AUDIO_MS", "0")  # greet at once unless a test says otherwise
+    monkeypatch.setenv("TTS_MAX_PAUSE_MS", "0")      # the fake voice is all "silence" to the pause filter
     # Per-test settings: @pytest.mark.settings(early_finalize_ms=0)
     marker = request.node.get_closest_marker("settings")
     for name, value in (marker.kwargs if marker else {}).items():
@@ -979,6 +988,7 @@ def test_empty_model_reply_speaks_the_fallback(client, stt, vad, llm, tts):
         assert hang_up(ws) == 1000
     assert done[-1]["text"] == FALLBACK_REPLY  # never silent
     assert FALLBACK_REPLY in tts["made"][0].spoken
+    assert len(llm["made"][0].calls) == 2      # asked twice before giving up (D-017)
 
 
 def test_interruption_with_no_words_says_go_ahead(client, stt, vad, llm, tts, tmp_path):
@@ -1116,3 +1126,84 @@ def test_more_final_text_after_the_start_throws_the_hidden_reply_away(client, st
     assert fake.calls[-1][-1] == {"role": "user", "content": "Book me for Thursday."}
     assert tts["made"][0].spoken == [GREETING, "Sure, what time?"]   # the stale one never spoke
     assert [m["text"] for m in msgs if m["type"] == "reply_delta"] == ["Sure, ", "what time?"]
+
+
+
+# --- D-016: greet once the microphone is live ---
+
+@pytest.mark.settings(greet_after_audio_ms=100, greet_max_wait_ms=5000)
+def test_greeting_waits_for_the_callers_audio(client, stt, vad, tts):
+    with connect(client) as ws:
+        ws.send_text(START)
+        time.sleep(0.3)                       # no audio yet: no greeting yet
+        for i in range(5):                    # 100 ms of mic audio
+            ws.send_bytes(tone_frame(i))
+        audio_ready_at = time.monotonic()
+        read_until_type(ws, "audio_start")
+        assert hang_up(ws) == 1000
+    fake = tts["made"][0]
+    assert fake.spoken[0] == GREETING
+    assert fake.spoke_at[0] >= audio_ready_at - 0.05
+
+
+@pytest.mark.settings(greet_after_audio_ms=100, greet_max_wait_ms=200)
+def test_greeting_still_comes_if_no_audio_arrives(client, stt, vad, tts):
+    with connect(client) as ws:
+        ws.send_text(START)
+        read_until_type(ws, "audio_start")   # after the 200 ms cap
+        assert hang_up(ws) == 1000
+    assert tts["made"][0].spoken == [GREETING]
+
+
+@pytest.mark.settings(greet_after_audio_ms=600, greet_max_wait_ms=5000)
+def test_no_greeting_if_the_caller_speaks_first(client, stt, vad, llm, tts):
+    vad["probs"] = [0.9] * 25 + [0.0] * 40          # talking from the first frame
+    stt.kwargs = {"final_on_finalize": "Hello?"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(vad["probs"]))
+        receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 1)
+        assert hang_up(ws) == 1000
+    assert GREETING not in tts["made"][0].spoken
+
+
+
+# --- D-017: retry once on an empty reply ---
+
+def test_empty_reply_is_retried_once_before_the_fallback(client, stt, vad, llm, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"empty_first": 1}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "hello"}
+    msgs = one_turn_call(client)
+    assert msgs[-1]["text"] == "Sure, what time?"          # the retry's answer, not the fallback
+    fake = llm["made"][0]
+    assert len(fake.calls) == 2 and fake.calls[0] == fake.calls[1]
+    assert FALLBACK_REPLY not in tts["made"][0].spoken
+    assert "empty reply; asking again" in caplog.text
+
+
+
+# --- D-018: cap Aura's long pauses ---
+
+def _pcm(value, ms):
+    n = 16000 * ms // 1000
+    return struct.pack(f"<{n}h", *([value, -value] * (n // 2)))
+
+
+@pytest.mark.settings(tts_max_pause_ms=250, tts_max_lead_ms=60)
+def test_long_silences_in_speech_are_capped_before_the_page(client, stt, vad, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    quiet, loud = (lambda ms: _pcm(0, ms)), (lambda ms: _pcm(3000, ms))
+    tts["kwargs"] = {"audio": [quiet(280) + loud(200), quiet(700) + loud(100)]}
+    expected = quiet(60) + loud(200) + quiet(250) + loud(100)
+    got = b""
+    with connect(client) as ws:
+        ws.send_text(START)
+        while len(got) < len(expected):
+            m = ws.receive()
+            if m.get("bytes") is not None:
+                got += m["bytes"]
+        assert hang_up(ws) == 1000
+    assert got == expected
+    assert "pauses={'trimmed_ms': 670, 'lead_trimmed_ms': 220}" in caplog.text

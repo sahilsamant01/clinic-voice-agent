@@ -800,3 +800,86 @@ equivalent change (live text is cleared whenever a final arrives).
   was `[-0:]` (the whole history). Now it takes the last 2N-1 entries of
   history-plus-caller, the same window as a normal reply. The existing
   history-cap test caught it as soon as the feature ran by default.
+
+**Final-text timeouts: not reproduced (2026-12-14).** 7 timeouts in the earlier runs
+(4 on interruption turns, 3 right after the agent spoke; 5 of 7 had text already).
+- Raw Deepgram probe: all 30 Finalize calls answered in 290-400 ms, each covering the
+  end of speech. Deepgram itself looks fine.
+- Added a numbers-only diagnostic line on every timeout (speech end, final coverage,
+  audio sent, finals since turn end, time since last final).
+- Then 3 runs (1 full, 2 of the three interruption calls; ~18 cents, 70 turns):
+  **0 timeouts**, p95 1518 / 1572 / 1499 ms. Without timeouts p95 sits ~1.5 s.
+- Cause still unknown: possibly time-of-day Deepgram slowness, possibly a rare race.
+  Stopped spending on it; the diagnostic line stays in and will name the cause the
+  next time one happens (scripted or live).
+- **Caught live (same day, week2_live4 call 2, turn 9):** speech_end 55.30 s,
+  finals_cover 51.03 s, audio_sent 56.82 s, finals_since_turn_end 0,
+  last_final_ago 5418 ms. Deepgram had the audio but sent no final for 5.4 s;
+  that call's STT lag p95 was ~1.5 s (p50 ~350 ms). So this one was a Deepgram
+  lag spike, not our session code. The turn still went ahead on interim text.
+
+## D-016 Greet once the microphone is live (2026-12-14)
+
+**Context.** Twice live the caller missed the greeting's first words. The
+greeting starts the instant the call starts, which is also when the mic
+opens; the first live call's mic froze for 550 ms right then. Bluetooth
+headsets switch to "headset mode" when an app opens the mic and drop sound
+for about half a second while switching.
+
+**Decision.** The server waits until it has received `greet_after_audio_ms`
+(500) of the caller's audio, proof the device is up, then greets. If no
+audio comes within 2 s, it greets anyway. If the caller starts talking
+first, there is no greeting (they already have the floor).
+
+**Alternatives.** ~150 ms of leading silence in the greeting audio (too
+short for a profile switch); wait in the page for the output device (no
+reliable browser signal for "Bluetooth ready").
+
+**Cost.** The greeting starts ~0.5 s later. Turn latency is unaffected.
+
+## D-017 Retry once when the model's reply is empty (2026-12-14)
+
+**Context.** Live, Groq returned an empty reply (1 token) on 2 of ~16
+replies; the agent then said FALLBACK_REPLY ("Sorry, I didn't quite catch
+that"), which sounds like it misheard the caller. 30 free probe calls did
+not reproduce it, and logs hold no words, so the trigger is unknown.
+
+**Decision.** On an empty reply, ask the model once more with the same
+messages; speak the fallback only if that is empty too. Logged as a count.
+
+**Cost.** One extra Groq call and ~0.2 s, only on those rare turns.
+
+## D-018 Cap Aura's long pauses before they reach the caller (2026-12-14)
+
+**Context.** Live, the caller said the agent paused unnaturally at a comma
+and after a full stop. A probe (about 1 cent) found the audio always arrived ahead
+of playback (no underruns); the silences are inside Aura-2's own audio:
+300-500 ms at commas, 640-700 ms between sentences (people: ~150-250 ms and
+~300-400 ms). Aura also opens every reply with 240-280 ms of silence.
+Aura-2 has a speed setting but no pause control (Deepgram voice-controls
+docs); speeding up would rush the words too.
+
+**Decision.** A streaming filter (`pauses.py`) between Aura and the page:
+20 ms windows, RMS < 300 counts as quiet. A pause inside a reply is cut
+to `tts_max_pause_ms` (250), keeping its first and last halves so soft
+sounds at its edges survive. A reply's opening silence is cut to
+`tts_max_lead_ms` (first 60, now 400 so it is kept; see the live test below). Only silence is ever held back, so speech is
+delayed at most one 20 ms window. `tts_max_pause_ms=0` turns it off.
+Byte counts for "what the caller heard" use the trimmed audio.
+
+**Alternatives.** Aura `speed` > 1 (rushes words); a different TTS voice or
+vendor (bigger change, cost); trimming in the page (same work, but then the
+server's heard-text estimate would not match what is played).
+
+**Measuring.** The call log reports `pauses={trimmed_ms, lead_trimmed_ms}`.
+
+**Live test, and the opening silence put back (same day).** The caller said
+the pauses now sounded natural, but heard an occasional dropout "like the
+connection being lost". Cause: Aura's first audio of a reply trickles in,
+and its ~250 ms opening silence had been the page's cushion while it did.
+A probe (6 replies, simulating the page's 60 ms start buffer) ran dry in
+2 of 6 with the opening cut to 60 ms (133 ms and 49 ms, ~0.35 s into the
+reply), and in 0 of 6 with it kept. So `tts_max_lead_ms` defaults to 400:
+the opening is kept and only pauses inside a reply are capped. The "first
+word ~0.2 s sooner" gain is given up. A larger page start buffer would win
+most of it back at the same cost, so it is not worth the change.
