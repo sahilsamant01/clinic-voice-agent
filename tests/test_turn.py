@@ -5,7 +5,7 @@ import dataclasses
 
 import pytest
 
-from clinic_voice.turn import SilenceHeld, SpeechStarted, State, TurnConfig, TurnDetector, TurnEnded
+from clinic_voice.turn import SilenceHeld, SpeechResumed, SpeechStarted, State, TurnConfig, TurnDetector, TurnEnded  # noqa: F401
 
 W = 0.1  # window length in these tests
 
@@ -106,7 +106,7 @@ def test_each_pause_can_trigger_silence_held_again():
     # pause 0.3 s (held, not ended), resume, then a final pause
     events, _ = run([0.9] * 3 + [0.0] * 3 + [0.9] * 3 + [0.0] * 6, TurnConfig(early_s=0.2))
     kinds = [type(e).__name__ for _, e in events]
-    assert kinds == ["SpeechStarted", "SilenceHeld", "SilenceHeld", "TurnEnded"]
+    assert kinds == ["SpeechStarted", "SilenceHeld", "SpeechResumed", "SilenceHeld", "TurnEnded"]
 
 
 def test_breath_shorter_than_early_does_not_trigger():
@@ -144,3 +144,12 @@ def test_floor_off_behaves_as_before():
 def test_barge_in_bar_cannot_be_below_normal_bar():
     with pytest.raises(ValueError):
         TurnConfig(min_speech_s=0.3, barge_in_min_speech_s=0.2)
+
+
+# --- D-013: speech resumed after SilenceHeld ---
+
+def test_short_pause_before_silence_held_is_not_resumed():
+    # 0.1 s quiet: no SilenceHeld was sent, so nothing to take back
+    probs = [0.9] * 3 + [0.0] * 1 + [0.9] * 2 + [0.0] * 8
+    kinds = [type(e).__name__ for _, e in run(probs, config=TurnConfig())[0]]
+    assert "SpeechResumed" not in kinds

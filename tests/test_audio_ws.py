@@ -44,7 +44,8 @@ class FakeStt:
     def __init__(self, script=(), connect_error=False, drop_after_first_frame=False,
                  final_on_finalize=None):
         self.script = list(script)
-        self.final_on_finalize = final_on_finalize  # text, or None = never answer
+        # text, None = never answer, or a list: one answer per Finalize, in order
+        self.final_on_finalize = final_on_finalize
         self.finalize_calls = 0
         self.connect_error = connect_error
         self.drop = drop_after_first_frame
@@ -67,9 +68,12 @@ class FakeStt:
 
     async def finalize(self):
         self.finalize_calls += 1
-        if self.final_on_finalize is not None:
+        text = self.final_on_finalize
+        if isinstance(text, list):
+            text = text.pop(0) if text else None
+        if text is not None:
             sent_s = len(self.frames) * 0.02
-            self._queue.put_nowait(Transcript(self.final_on_finalize, is_final=True,
+            self._queue.put_nowait(Transcript(text, is_final=True,
                                               speech_final=False, start=0.0, duration=sent_s))
 
     async def finish(self):
@@ -995,3 +999,87 @@ def test_interruption_with_no_words_says_go_ahead(client, stt, vad, llm, tts, tm
     events = {r["event"] for r in read_latency(tmp_path) if r["turn"] == 1}
     assert "playback_started" not in events and "tts_first_byte" not in events  # not a timed reply
 
+
+
+
+# --- D-013: speculative start ---
+
+def interim(text):
+    return Transcript(text, is_final=False, speech_final=False, start=0.0, duration=0.4)
+
+
+def one_turn_call(client, vad_probs=SPEECH_THEN_QUIET, last_turn=1):
+    with connect(client) as ws:
+        ws.send_text(START)
+        greeting_heard(ws)
+        stream_frames(ws, len(vad_probs))
+        msgs = receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == last_turn)
+        assert hang_up(ws) == 1000
+    return msgs
+
+
+@pytest.mark.settings(speculative_start=True)
+def test_matching_guess_is_adopted_and_the_model_starts_before_the_turn_ends(
+        client, stt, vad, llm, tts, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"script": [interim("book me for Thursday")], "final_on_finalize": "Book me for Thursday."}
+    one_turn_call(client)
+    fake = llm["made"][0]
+    assert len(fake.calls) == 1 and fake.cancelled == 0       # the guess WAS the reply
+    t = {r["event"]: r["t"] for r in read_latency(tmp_path) if r["turn"] == 1}
+    assert t["llm_first_token"] < t["turn_end"]               # the whole point
+    assert any(r["event"] == "playback_started" or r["event"] == "audio_sent"
+               for r in read_latency(tmp_path) if r["turn"] == 1)  # adopted, not cancelled
+    assert "speculation={'started': 1, 'adopted': 1, 'mismatched': 0, 'resumed': 0}" in caplog.text
+
+
+@pytest.mark.settings(speculative_start=True)
+def test_adopted_guess_puts_the_final_text_in_history(client, stt, vad, llm, tts):
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"script": [interim("book me for Thursday")],
+                  "final_on_finalize": ["Book me for Thursday.", "Yes."]}
+    one_turn_call(client, vad["probs"], last_turn=2)
+    second_request = llm["made"][0].calls[-1]
+    assert {"role": "user", "content": "Book me for Thursday."} in second_request
+
+
+@pytest.mark.settings(speculative_start=True)
+def test_wrong_guess_is_thrown_away_and_the_final_text_answered(client, stt, vad, llm, tts, caplog, tmp_path):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"script": [interim("book me")], "final_on_finalize": "Book me for Thursday."}
+    msgs = one_turn_call(client)
+    fake = llm["made"][0]
+    assert len(fake.calls) == 2
+    assert fake.calls[0][-1] == {"role": "user", "content": "book me"}            # the guess
+    assert fake.calls[1][-1] == {"role": "user", "content": "Book me for Thursday."}
+    assert "'mismatched': 1" in caplog.text
+    # The thrown-away guess was never heard: one greeting, one reply.
+    assert tts["made"][0].spoken == [GREETING, "Sure, what time?"]
+    assert [m["text"] for m in msgs if m["type"] == "reply_delta"] == ["Sure, ", "what time?"]
+    marks = [r["event"] for r in read_latency(tmp_path) if r["turn"] == 1]
+    assert marks.count("llm_first_token") == 1                # the guess left no timing behind
+
+
+@pytest.mark.settings(speculative_start=True)
+def test_speaking_again_discards_the_guess_without_counting_as_interruption(
+        client, stt, vad, llm, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    # speech, a 300 ms pause (guess starts at 200 ms), more speech, the end
+    vad["probs"] = [0.0] * 5 + [0.9] * 15 + [0.0] * 15 + [0.9] * 15 + [0.0] * 30
+    stt.kwargs = {"script": [interim("I want")], "final_on_finalize": ["I want", "a booking"]}
+    one_turn_call(client, vad["probs"])
+    # The pause's guess is dropped, and a fresh one starts at the next pause.
+    assert "speculation={'started': 2, 'adopted': 0, 'mismatched': 1, 'resumed': 1}" in caplog.text
+    assert "barged in" not in caplog.text
+    assert llm["made"][0].calls[-1][-1] == {"role": "user", "content": "I want a booking"}
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_switched_off_the_model_starts_only_after_the_final_text(client, stt, vad, llm, tts, tmp_path):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"script": [interim("book me for Thursday")], "final_on_finalize": "Book me for Thursday."}
+    one_turn_call(client)
+    t = {r["event"]: r["t"] for r in read_latency(tmp_path) if r["turn"] == 1}
+    assert t["llm_first_token"] >= t["stt_final"]

@@ -60,13 +60,21 @@ class SilenceHeld:
 
 
 @dataclass(frozen=True)
+class SpeechResumed:
+    """The caller spoke again after a SilenceHeld: it was a pause, not the
+    end. Anything started early on that guess is now stale (D-013)."""
+
+    at_s: float
+
+
+@dataclass(frozen=True)
 class TurnEnded:
     speech_start_s: float
     speech_end_s: float  # end of the last speech audio: latency starts HERE
     decided_at_s: float  # when we were sure (speech_end_s + ~silence_s)
 
 
-TurnEvent = SpeechStarted | SilenceHeld | TurnEnded
+TurnEvent = SpeechStarted | SilenceHeld | SpeechResumed | TurnEnded
 
 
 class State(Enum):
@@ -112,6 +120,8 @@ class TurnDetector:
         elif self.state is State.ENDING:
             if prob >= c.start_threshold:
                 self.state = State.SPEAKING  # just a pause mid-sentence
+                if self._early_sent:
+                    return SpeechResumed(at_s=window_start_s)
             elif prob < c.end_threshold:
                 return self._check_ending(window_end_s)
             # between the thresholds: neither clearly speech nor clearly

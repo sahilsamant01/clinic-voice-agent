@@ -655,3 +655,74 @@ Groq free tier: ~36 requests over ~5 minutes, inside 30 RPM / 8K TPM.
   ("Sam Gooyan", "Priyasha"), matching the live finding that names need keyterms.
 - Takeaway for week 2: speculative start attacks the 520 ms wait; LLM variance needs either a faster
   path (shorter prompt, fewer history turns) or measuring Groq at quieter times. Compare 2 runs per change.
+
+## D-013 Week 2: speculative start (2026-12-14)
+
+**Context.** Baseline (D-012): turn latency p50 1123 / p95 1736 ms vs a
+1200 ms target. The 500 ms silence wait is the largest fixed piece, and
+the LLM only starts after it. Logs show Deepgram's final text arrives
+*after* the wait (median ~40 ms after turn end, scripted and live), so
+starting on the final text would gain nothing.
+
+**Decision.** At 200 ms of silence (SilenceHeld, already used for the early
+Finalize) take a guess at the caller's words (finals so far + latest
+interim) and start the LLM on it, *hidden*: nothing reaches the page,
+speech, history or latency log. Then:
+- caller speaks again (new detector event SpeechResumed) or a new turn
+  starts -> discard;
+- turn complete with final text -> compare words (case and punctuation
+  ignored). Same: adopt (history gets the final text; the reply is
+  released, its first token timed when it really arrived). Different:
+  discard and reply normally, as before.
+- A hidden reply is kept apart from "the current reply" (reply_task).
+  Otherwise adopting it would cancel itself, and a caller starting a new
+  turn while the final text is late would count as interrupting it.
+  (Resuming a sentence can never count as an interruption anyway: the
+  detector does not start a new turn on a resume. Found by a deliberate
+  breakage that tests did not catch at first.)
+- Implementation: the reply task waits on a gate before its first side
+  effect; adopting opens the gate. One code path for replies, not two.
+- Setting `speculative_start` (default on) so runs can compare on vs off.
+- Per call log: guesses started / adopted / mismatched / discarded on
+  resume. Counts only, never words.
+
+**Alternatives.** Shorter silence wait (more split sentences, already a
+problem); speculate on the final text (no gain, see context); also start
+TTS early (more gain, but wrong guesses cost money and Aura's 20 Flushes
+a minute: a later, separate step); a semantic end-of-turn model such as
+Deepgram Flux (hands over the turn-taking this project must build).
+
+**Risks.** A wrong guess spoken (prevented: exact word match with final);
+history polluted (guesses never touch it unless adopted); extra Groq
+calls (~20% more, inside free limits); races between resume, final
+arrival and cancel (each has a test); interim vs final formatting
+differences lowering the match rate (measured by the counts).
+
+**Measure.** Scripted run off once, on twice (~27 cents). Expect about
+-200 ms on p50 and more on slow-Groq turns.
+
+**D-013 results (2026-12-14).** Scripted run off once, on twice.
+
+| run | turn p50 | turn p95 | guesses adopted |
+|---|---|---|---|
+| off | 1084 | 1589 | - |
+| on #1 | 1045 | 3062 | 9 of 29 started |
+| on #2 | 1075 | 2158 | 5 of 25 started |
+
+- **When a guess is adopted it works as predicted:** those turns' median
+  was 873 / 906 ms vs 1067 / 1101 ms for normal turns in the same runs
+  (about -190 ms).
+- **But only ~26% of guesses matched**, so p50 barely moved (-9 to -39 ms).
+  Likely cause: Deepgram's interim text lags the audio by ~315 ms (p50,
+  stt lag stats), so at 200 ms of silence the interim usually lacks the
+  last word. The guess is taken too early to be complete.
+- **p95 got worse in both "on" runs**, but the tail turns were Deepgram
+  final-text timeouts (1 and 2 per run, 0 when off) and one Groq failure,
+  not slow guesses. Two runs cannot say whether that is caused by this
+  change or is chance; no mechanism linking them was found.
+- **Decision for now:** keep the code, default `speculative_start` to
+  **off** until the match rate is fixed. Next: start the guess when
+  Deepgram's text *covers the end of speech* (transcripts carry start and
+  duration), not at a fixed 200 ms; still one guess per pause, so Groq
+  free limits hold. Rolling guesses (re-guess on every new interim) were
+  rejected: up to 3x Groq calls would break 30 RPM / 8K TPM.

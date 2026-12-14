@@ -29,6 +29,8 @@ A turn, start to finish:
   6. the reply's first sentence is complete     -> speak it (Aura), the rest at the
                                                    end; audio to the page; the page
                                                    says when sound starts (D-010)
+  *. at 200 ms of silence, if speculative_start -> start the LLM on a GUESS of
+     the words, hidden; adopt it if the final text matches, else discard (D-013)
   *. the caller starts talking while the agent  -> barge-in: stop the reply, the
      has the floor (stricter: 250 ms of speech)    speech and the page at once; keep
                                                    only what was heard (D-011)
@@ -49,7 +51,7 @@ from typing import Protocol
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from clinic_voice.bargein import echo_score, for_model, heard_text
+from clinic_voice.bargein import echo_score, for_model, heard_text, words
 from clinic_voice.chunker import first_sentence
 from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
@@ -59,7 +61,7 @@ from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
 from clinic_voice.tts import Flushed, TtsError
 from clinic_voice.vad import infer_summary
-from clinic_voice.turn import SilenceHeld, SpeechStarted, TurnConfig, TurnDetector, TurnEnded
+from clinic_voice.turn import SilenceHeld, SpeechResumed, SpeechStarted, TurnConfig, TurnDetector, TurnEnded
 
 log = logging.getLogger("clinic_voice")
 
@@ -149,6 +151,16 @@ def is_valid_start(message: dict) -> bool:
 
 
 @dataclass
+class Guess:
+    """A hidden reply started on a guess of the caller's words (D-013)."""
+
+    turn: int
+    words: list[str]
+    gate: asyncio.Event
+    task: asyncio.Task
+
+
+@dataclass
 class WaitingTurn:
     """A turn that has ended but whose final text hasn't arrived yet."""
 
@@ -217,6 +229,9 @@ class CallSession:
         self.pending_stop: tuple[int, int] | None = None  # (agent turn, caller turn) awaiting page report
         self.barge_context: dict[int, str] = {}  # caller turn -> what the agent was saying
         self.barge_ins = 0
+        # Speculative start (D-013): one hidden reply at most, for the turn in progress.
+        self.guess: Guess | None = None
+        self.guesses = {"started": 0, "adopted": 0, "mismatched": 0, "resumed": 0}
         self.untimed_turns: set[int] = set()   # fixed lines, not model replies: kept out of latency stats
         # Timeline: for each frame, (audio seconds received so far, server
         # clock when it arrived). Converts the detector's audio time into
@@ -278,6 +293,8 @@ class CallSession:
                 pending.append(self.waiting.timeout)
             if self.reply_task:
                 pending.append(self.reply_task)
+            if self.guess:
+                pending.append(self.guess.task)
             if self.speech_task:
                 pending.append(self.speech_task)
             for task in pending:
@@ -290,9 +307,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "barge_ins=%d speech_during_playback=%d frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "barge_ins=%d speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.barge_ins, self.speech_during_playback,
+                self.early_finalizes, self.replies_cancelled, self.barge_ins, self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -328,7 +345,12 @@ class CallSession:
                         await self._on_speech_started(event)
                     elif isinstance(event, SilenceHeld):
                         self.early_finalizes += 1
+                        self._start_guess()  # before finalize: uses what we have now
                         await self.stt.finalize()  # get text DURING the wait (D-008)
+                    elif isinstance(event, SpeechResumed):
+                        if self.guess:  # it was a pause: the guess is stale
+                            self.guesses["resumed"] += 1
+                            self._drop_guess()
                     elif isinstance(event, TurnEnded):
                         await self._on_turn_ended(event)
             elif message.get("text") is not None:
@@ -409,6 +431,14 @@ class CallSession:
             log.info("turn %d interrupted the agent; echo_score=%.2f",
                      turn.number, echo_score(text, self.barge_context.pop(turn.number)))
         await self._send({"type": "turn", "turn": turn.number, "text": text})
+        guess, self.guess = self.guess, None
+        if guess and guess.turn == turn.number and text.strip() and words(text) == guess.words:
+            self.guesses["adopted"] += 1
+            await self._start_reply(turn.number, text, task=guess.task, gate=guess.gate)
+            return
+        if guess:
+            self.guesses["mismatched"] += 1
+            guess.task.cancel()
         if text.strip():
             await self._start_reply(turn.number, text)
         elif interrupted:
@@ -418,7 +448,28 @@ class CallSession:
 
     # --- replies (D-009) --------------------------------------------------
 
-    async def _start_reply(self, number: int, text: str) -> None:
+    def _start_guess(self) -> None:
+        """Start a hidden reply on what we have heard so far (D-013)."""
+        if not self.settings.speculative_start or self.waiting or self.guess:
+            return
+        guess_text = " ".join([*self.final_texts, self.latest_interim]).strip()
+        if not guess_text:
+            return
+        window = self.history[-(2 * self.settings.llm_history_turns - 2):]
+        messages = [{"role": "system", "content": SYSTEM_PROMPT},
+                    *for_model([*window, {"role": "user", "content": guess_text}])]
+        gate = asyncio.Event()
+        n = self.turn_number
+        self.guess = Guess(n, words(guess_text), gate,
+                           asyncio.create_task(self._reply(n, messages=messages, gate=gate)))
+        self.guesses["started"] += 1
+
+    def _drop_guess(self) -> None:
+        if self.guess:
+            self.guess.task.cancel()
+            self.guess = None
+
+    async def _start_reply(self, number: int, text: str, task=None, gate=None) -> None:
         if self.reply_task and not self.reply_task.done():
             # One reply at a time: the caller has moved on, so the old
             # answer is stale. (Stopping it the moment the caller STARTS
@@ -427,22 +478,35 @@ class CallSession:
             self.replies_cancelled += 1
             log.info("turn %d: previous reply cancelled by a new turn", number)
         await self._stop_speech()
-        self.history.append({"role": "user", "content": text})
+        self.history.append({"role": "user", "content": text})  # the final text, even for a guess
         self.reply_turn = number
-        self.reply_task = asyncio.create_task(self._reply(number))
+        if task:  # an adopted guess: let it out
+            self.reply_task = task
+            gate.set()
+        else:
+            self.reply_task = asyncio.create_task(self._reply(number))
 
-    async def _reply(self, number: int) -> None:
-        # Last N caller turns and the replies between them; always starts
-        # with a caller message (2N-1 entries, since history ends on the caller).
-        recent = self.history[-(2 * self.settings.llm_history_turns - 1):]
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}, *for_model(recent)]
+    async def _reply(self, number: int, messages=None, gate: asyncio.Event | None = None) -> None:
+        """Stream one reply. With a gate (a guess, D-013) it runs hidden: it
+        may read the model's first piece, then waits until adopted before
+        doing anything anyone can see. If never adopted it is cancelled."""
+        if messages is None:
+            # Last N caller turns and the replies between them; always starts
+            # with a caller message (2N-1 entries, since history ends on the caller).
+            recent = self.history[-(2 * self.settings.llm_history_turns - 1):]
+            messages = [{"role": "system", "content": SYSTEM_PROMPT}, *for_model(recent)]
         parts: list[str] = []
         unspoken = ""          # reply text not yet sent to speech
         spoke_first = False
         try:
             async for piece in self.llm.stream(messages):
                 if not parts:
-                    self.latency.mark(self.call_id, number, Event.LLM_FIRST_TOKEN)
+                    first_at = time.monotonic()
+                    if gate:
+                        await gate.wait()  # hidden until adopted
+                    # When the token really came: for an adopted guess, that
+                    # is before the turn ended. That gap is the gain.
+                    self.latency.mark(self.call_id, number, Event.LLM_FIRST_TOKEN, at=first_at)
                 parts.append(piece)
                 await self._send({"type": "reply_delta", "turn": number, "text": piece})
                 unspoken += piece
@@ -453,12 +517,16 @@ class CallSession:
                     self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
                     await self._say(number, sentence)
         except LlmError as e:
+            if gate:
+                await gate.wait()  # a failed guess speaks only if adopted
             log.error("turn %d: reply failed: %s", number, e)
             self._add_reply(number, FALLBACK_REPLY)
             await self._send({"type": "reply_error", "turn": number, "text": FALLBACK_REPLY})
             await self._say(number, FALLBACK_REPLY)
             return
         except asyncio.CancelledError:
+            if gate and not gate.is_set():
+                raise  # a discarded guess: nobody saw it, nothing to keep
             # Keep only whole sentences already sent to speech: a half-written
             # fragment in history makes the model write fragments (D-011).
             said = " ".join(c["text"] for c in self.spoken.get(number, []))
@@ -466,6 +534,8 @@ class CallSession:
                 self._add_reply(number, said)
             raise
 
+        if gate:
+            await gate.wait()  # an empty guess: nothing seen yet either
         # Everything after sentence 1 goes in ONE more Flush (20 a minute max).
         if unspoken.strip():
             if not spoke_first:  # the whole reply was one sentence
