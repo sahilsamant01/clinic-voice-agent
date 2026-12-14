@@ -932,3 +932,28 @@ much of the agent was heard, so the model was never told it had been
 interrupted. Now, with the guard on, that reply waits for the page's
 "stopped" report (at most 300 ms, then it replies anyway), and no hidden
 reply (D-015) starts while a stop report is outstanding (guard on or off).
+
+## D-020 Clinic calendar in code, bookings in SQLite (2026-12-14, booking B1)
+
+**Context.** Booking must be enforced in code, not the prompt (THREAT T-002:
+the model proposes, code decides). B1 is the calendar alone; nothing in the
+voice path uses it yet.
+
+**Decision.** `appointments.py`:
+- Hours: Mon-Fri 09:00-17:00, 30-minute slots, Australia/Sydney time.
+  Concrete in code first; moved to a config file for the salon later.
+- `check(start, now)` returns why a slot can't be booked: closed day,
+  outside hours, not on a slot boundary, in the past, more than 60 days
+  ahead, or taken. `book()` runs the same check again right before writing.
+- Bookings live in SQLite (`data/bookings.db`, git-ignored: it holds names).
+  A UNIQUE start time means the file itself refuses a double booking, even
+  if a check in our code were wrong.
+- Calls are synchronous: a local SQLite read or write takes well under a
+  millisecond, so it does not stall the audio loop.
+
+**Alternatives.** A JSON file (no atomic "only if free"); a real calendar
+API such as Google Calendar (accounts, OAuth, network latency, cost risk:
+later, if ever); in-memory only (bookings vanish on restart).
+
+**Privacy (T-003).** Names are stored locally only. A retention rule is
+needed before any real caller.

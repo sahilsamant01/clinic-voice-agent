@@ -19,3 +19,6 @@ logs/
 
 # Generated caller audio for the scripted run (D-012)
 eval_audio/
+
+# Bookings: hold callers' names (D-020)
+data/
