@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(default=0.3, ge=0, le=2)
     llm_timeout_s: float = Field(default=3.0, gt=0)
     llm_history_turns: int = Field(default=10, gt=0)
+    # Spoken replies (D-010). Australian voices: aura-2-theia-en, aura-2-hyperion-en.
+    tts_url: str = "wss://api.deepgram.com/v1/speak"
+    tts_model: str = "aura-2-theia-en"
 
 
 @lru_cache

@@ -454,3 +454,98 @@ cheap; the live spike is the process being paused while timing a
 synchronous call (OS scheduling, the browser on the same laptop). A worker
 thread would not remove such pauses, so VAD stays on the event loop. The
 rule stands: move it only if a call's p95 exceeds 5 ms.
+
+---
+
+## D-010 Step 6: speak replies sentence by sentence (2026-12-14)
+
+**Context.** Replies are text only. The caller must hear them, and the
+latency that matters becomes speech_end -> playback_started (the 1.2 s
+p95 target from day one).
+
+**Decision.**
+- Deepgram Aura-2 streaming TTS (`wss://api.deepgram.com/v1/speak`),
+  voice `aura-2-theia-en` (Australian, configurable), `linear16` at 16 kHz
+  raw: the browser's AudioContext already runs at 16 kHz, so no resampling.
+- One TTS socket per call, opened at call start alongside STT (Deepgram
+  requires one per conversation; hides the ~0.85 s connect).
+- Sentence chunking: send sentence 1 the moment it is complete (Speak +
+  Flush); send the rest at reply end (one more Flush). At most 2 Flushes
+  per reply, because Aura allows only 20 Flushes per 60 s.
+- Audio to the browser as binary messages on the existing WebSocket,
+  bracketed by JSON `audio_start` / `audio_end` with the turn number.
+- Browser playback in an AudioWorklet with a ~60 ms start buffer; the
+  worklet reports the first sample played -> `playback_started`.
+- Fixed greeting spoken at call start, stored in history as the agent's
+  first message.
+- A new turn replacing a reply: TTS `Clear` + browser queue flush.
+- TTS failure (connect or mid-call): the call continues as text, logged.
+
+**Rejected.** Kokoro-82M local TTS (free, but ~300 MB + espeak-ng, and
+CPU contention on the same laptop; judged from docs, not measured);
+Aura-1 (half price, no Australian voice); a Flush per sentence (Flush
+limit); a TTS socket per reply (adds connect time to every reply);
+`<audio>` element (no raw streaming, no start timestamp).
+
+**Cost.** Aura-2 $0.030 per 1K characters from the $200 free credit:
+~1.5 cents per 1-minute test call.
+
+**Risk: echo.** The agent's voice can reach the mic and trigger our VAD.
+Browser echo cancellation is on but unproven with WebAudio playback.
+Measured in the live test (with and without headphones) before step 7.
+
+**Measured before building (5 sentences, 21-53 chars, one socket):**
+connect 1051 ms; first audio byte 332-408 ms, median 340 ms; whole
+sentence 671-1029 ms for 1.2-2.6 s of audio (faster than real time).
+First-byte time barely depends on length: mostly a fixed cost (network
+to Deepgram from Sydney + model start). Projection with live numbers:
+750 (llm first token) + ~50 (sentence complete) + 340 + ~60 (buffer)
+= ~1.2 s p50, so the 1.2 s p95 target will likely fail. Built as planned
+anyway (the pipeline is needed regardless); options to close the gap are
+assessed after the real end-to-end measurement.
+Confirmed message shapes: Metadata (on connect), binary audio,
+{"type":"Flushed","sequence_id":n} per Flush; Close -> server closes 1000.
+
+**Replay of the 5 recordings (6 turns), full pipeline with speech.**
+
+    ms after speech_end   p50    p95
+    turn_end              520    522
+    stt_final             543    832
+    llm_first_token       693    971
+    first_sentence        718    983
+    tts_first_byte       1090   1338
+    audio_sent           1091   1338
+
+Stage gaps: sentence complete 12-28 ms after the first token (sentence-1
+chunking works); Aura first audio 340-374 ms after the sentence (as
+probed); server to page 1-2 ms. Before the browser's 60 ms buffer and
+output, the server alone is at 1.34 s p95: the 1.2 s p95 target FAILS.
+Where the p50 goes: our silence wait ~500 ms, STT ~25 ms (early
+Finalize), LLM ~150 ms, sentence ~20 ms, TTS ~350 ms.
+No "Hello, this is the clinic" mid-call any more: the greeting is in
+history. Cost: ~31 s STT + ~690 characters spoken, about 2.4 cents.
+
+**Live test (2026-12-14, user's mic, Chrome).** Three calls in the log:
+the first (7 turns) ran on the old step-5 page still open in the tab (no
+playback reports, no GET of the new page before it); the page was then
+reloaded. Calls 2 (headphones) and 3 (laptop speakers), 11 turns:
+
+    ms after speech_end   p50    p95(=max, n=11)
+    stt_final             555    1004
+    tts_first_byte       1097    1503
+    playback_started     1110    1521
+
+Latency report: 1521 ms p95 vs 1200 ms target: FAIL. Page buffer +
+output adds only 10-37 ms over audio_sent. The worst turn was STT
+(1004 ms: Deepgram slow once), not speech.
+Tester: voice "great", no stutter or cut-off, "could be a little
+smoother"; the first word of the greeting was not heard.
+Echo: speech_during_playback=1 on speakers (call 3), 0 with headphones;
+tester says the agent never answered its own voice. One count cannot
+tell echo from the caller replying in the 200 ms before the page
+reports "drained". Not enough data: step 7 logs speech-start time
+relative to playback, which it needs anyway.
+Open: greeting start clipped. Code path checked (player created ~1 s
+before the greeting; worklet plays from sample 0), so likely output
+device wake-up or a Bluetooth headset profile switch. Turn 0 is not in
+the latency log, so unproven.

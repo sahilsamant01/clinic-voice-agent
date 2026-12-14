@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import math
 import time
 import struct
@@ -14,6 +15,7 @@ from clinic_voice.config import get_settings
 from clinic_voice.llm import LlmError
 from clinic_voice.recorder import FrameStats
 from clinic_voice.stt import SttError, Transcript
+from clinic_voice.tts import Flushed, TtsError
 
 FRAME_SAMPLES = 320  # 20 ms at 16 kHz
 START = json.dumps({"type": "start", "sample_rate": 16000, "encoding": "linear16"})
@@ -180,8 +182,79 @@ def llm():
     app.state.llm_factory = real
 
 
+class FakeTts:
+    """Stands in for DeepgramSpeak. Each speak() makes 2 audio chunks + Flushed."""
+
+    CHUNK = 1280
+
+    def __init__(self, connect_error=False, drop_after_speaks=None, hold=False):
+        self.connect_error = connect_error
+        self.drop_after_speaks = drop_after_speaks  # fail mid-call after N speaks
+        self.hold = hold            # keep audio back until release(): "still generating"
+        self.spoken: list[str] = []
+        self.clears = 0
+        self.closed = False
+        self._held: list = []
+
+    async def connect(self):
+        if self.connect_error:
+            raise TtsError("deepgram speak refused: HTTP 401")
+        self._queue = asyncio.Queue()
+
+    async def speak(self, text):
+        self.spoken.append(text)
+        if self.drop_after_speaks is not None and len(self.spoken) > self.drop_after_speaks:
+            self._queue.put_nowait(TtsError("deepgram speak dropped: 1011"))
+            return
+        n = len(self.spoken)
+        items = [bytes([n % 256]) * self.CHUNK] * 2 + [Flushed(n - 1)]
+        if self.hold:
+            self._held.extend(items)
+        else:
+            for item in items:
+                self._queue.put_nowait(item)
+
+    async def clear(self):
+        self.clears += 1
+        self._held.clear()   # Deepgram drops what it had not sent yet
+
+    def release(self):
+        for item in self._held:
+            self._queue.put_nowait(item)
+        self._held.clear()
+
+    async def events(self):
+        while (item := await self._queue.get()) is not None:
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
+    async def close(self):
+        self.closed = True
+        if hasattr(self, "_queue"):
+            self._queue.put_nowait(None)
+
+    def summary(self):
+        return {"chars": sum(map(len, self.spoken)), "flushes": len(self.spoken)}
+
+
 @pytest.fixture
-def client(tmp_path, monkeypatch, stt, vad, llm, request):
+def tts():
+    holder = {"kwargs": {}, "made": []}
+
+    def factory(settings):
+        fake = FakeTts(**holder["kwargs"])
+        holder["made"].append(fake)
+        return fake
+
+    real = app.state.tts_factory
+    app.state.tts_factory = factory  # never real Aura in these tests
+    yield holder
+    app.state.tts_factory = real
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch, stt, vad, llm, tts, request):
     # The quiz's lru_cache problem, for real: get_settings() remembers the
     # first Settings it builds. Clear it so this test's env is used, and
     # clear again after so the next test doesn't inherit our tmp folder.
@@ -201,6 +274,40 @@ def client(tmp_path, monkeypatch, stt, vad, llm, request):
     get_settings.cache_clear()
 
 
+SPEECH_TRAFFIC = {"audio_start", "audio_stop"}
+
+
+def recv(ws):
+    """Next JSON message, skipping speech traffic (step 6): binary audio,
+    audio_start/stop, and the greeting (turn 0). Tests about turns and
+    transcripts use this; speech tests read raw with ws.receive().
+    Raises WebSocketDisconnect on close, like receive_json."""
+    while True:
+        m = ws.receive()
+        if m["type"] == "websocket.close":
+            raise WebSocketDisconnect(m.get("code", 1000), m.get("reason"))
+        if m.get("bytes") is not None:
+            continue
+        data = json.loads(m["text"])
+        if data.get("type") in SPEECH_TRAFFIC:
+            continue
+        if data.get("type") == "reply_done" and data.get("turn") == 0:
+            continue
+        return data
+
+
+def hang_up(ws):
+    """Send stop and wait for the server to close the call, like the page
+    does. Leaving straight after stop makes the test client CANCEL the app
+    mid-shutdown, which no real browser does. Returns the close code."""
+    ws.send_text(STOP)
+    try:
+        while True:
+            recv(ws)
+    except WebSocketDisconnect as e:
+        return e.code
+
+
 def wavs(folder):
     return sorted(folder.glob("*.wav"))
 
@@ -212,7 +319,7 @@ def test_frames_are_saved_as_playable_wav(client, tmp_path):
             ws.send_bytes(tone_frame(i))
         ws.send_text(STOP)
         with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_text()
+            recv(ws)
     assert exc.value.code == 1000
 
     [path] = wavs(tmp_path)
@@ -235,7 +342,7 @@ def test_bad_start_is_rejected_and_nothing_written(client, tmp_path, first):
     with connect(client) as ws:
         ws.send_text(first)
         with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_text()
+            recv(ws)
     assert exc.value.code == 1003
     assert wavs(tmp_path) == []
 
@@ -244,7 +351,7 @@ def test_audio_before_start_is_rejected(client, tmp_path):
     with connect(client) as ws:
         ws.send_bytes(tone_frame(0))
         with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_text()
+            recv(ws)
     assert exc.value.code == 1003
     assert wavs(tmp_path) == []
 
@@ -255,7 +362,7 @@ def test_odd_length_frame_closes_but_keeps_valid_file(client, tmp_path):
         ws.send_bytes(tone_frame(0))
         ws.send_bytes(b"\x00\x00\x00")  # half a sample: not 16-bit PCM
         with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_text()
+            recv(ws)
     assert exc.value.code == 1003
     [path] = wavs(tmp_path)
     with wave.open(str(path)) as w:
@@ -269,7 +376,7 @@ def test_recording_is_capped(client, tmp_path):
         with pytest.raises(WebSocketDisconnect) as exc:
             for i in range(275):
                 ws.send_bytes(tone_frame(i))
-            ws.receive_text()
+            recv(ws)
     assert exc.value.code == 1009
     [path] = wavs(tmp_path)
     with wave.open(str(path)) as w:
@@ -310,7 +417,7 @@ def test_127_0_0_1_origin_is_allowed(client, tmp_path):
         ws.send_bytes(tone_frame(0))
         ws.send_text(STOP)
         with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_text()
+            recv(ws)
     assert exc.value.code == 1000
     assert len(wavs(tmp_path)) == 1
 
@@ -327,11 +434,11 @@ def test_audio_reaches_stt_and_transcripts_reach_browser(client, stt, tmp_path):
         ws.send_text(START)
         for i in range(3):
             ws.send_bytes(tone_frame(i))
-        first = ws.receive_json()
-        second = ws.receive_json()
+        first = recv(ws)
+        second = recv(ws)
         ws.send_text(STOP)
         with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_json()
+            recv(ws)
 
     assert first == {"type": "transcript", "text": "i'd like", "is_final": False, "speech_final": False}
     assert second == {"type": "transcript", "text": "I'd like to book.", "is_final": True, "speech_final": True}
@@ -346,9 +453,9 @@ def test_stt_refusing_gives_generic_error_and_no_file(client, stt, tmp_path):
     stt.kwargs = {"connect_error": True}
     with connect(client) as ws:
         ws.send_text(START)
-        msg = ws.receive_json()
+        msg = recv(ws)
         with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_json()
+            recv(ws)
     # The browser must not learn why (no "401", no key details).
     assert msg == {"type": "error", "message": "speech service unavailable"}
     assert exc.value.code == 1011
@@ -361,9 +468,9 @@ def test_stt_dropping_mid_call_ends_call_promptly(client, stt, tmp_path):
         ws.send_text(START)
         ws.send_bytes(tone_frame(0))
         # No STOP sent: the server must notice the drop by itself.
-        msg = ws.receive_json()
+        msg = recv(ws)
         with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_json()
+            recv(ws)
     assert msg == {"type": "error", "message": "speech service unavailable"}
     assert exc.value.code == 1011
     [fake] = stt.made
@@ -391,7 +498,7 @@ def receive_until(ws, done, limit=40):
     """Read messages until done(msg) is true; return all of them, in order."""
     msgs = []
     for _ in range(limit):
-        msgs.append(ws.receive_json())
+        msgs.append(recv(ws))
         if done(msgs[-1]):
             return msgs
     raise AssertionError(f"gave up after {limit} messages: {msgs}")
@@ -407,12 +514,12 @@ def test_turn_detected_finalized_and_logged(client, stt, vad, tmp_path):
         time.sleep(0.3)        # real gap between the last speech and the quiet
         for i in range(30, len(SPEECH_THEN_QUIET)):
             ws.send_bytes(tone_frame(i))
-        speaking = ws.receive_json()
-        stopped = ws.receive_json()
-        final_shown = ws.receive_json()   # the transcript itself, for the live view
-        turn = ws.receive_json()
+        speaking = recv(ws)
+        stopped = recv(ws)
+        final_shown = recv(ws)   # the transcript itself, for the live view
+        turn = recv(ws)
         receive_until(ws, lambda m: m["type"] == "reply_done")
-        ws.send_text(STOP)
+        assert hang_up(ws) == 1000
 
     assert speaking == {"type": "vad", "speaking": True, "turn": 1}
     assert stopped == {"type": "vad", "speaking": False, "turn": 1}
@@ -422,7 +529,8 @@ def test_turn_detected_finalized_and_logged(client, stt, vad, tmp_path):
 
     rows = read_latency(tmp_path)
     events = [r["event"] for r in rows]
-    assert events == ["speech_end", "turn_end", "stt_final", "llm_first_token"]
+    assert events == ["speech_end", "turn_end", "stt_final", "llm_first_token",
+                      "first_sentence", "tts_first_byte", "audio_sent"]  # playback_started: needs a page
     t = {r["event"]: r["t"] for r in rows}
     assert t["stt_final"] <= t["llm_first_token"]
     # speech_end is when the last speech audio ARRIVED, not when we decided.
@@ -442,10 +550,10 @@ def test_turn_completes_on_timeout_with_best_text(client, stt, vad, tmp_path):
         ws.send_text(START)
         stream_frames(ws, len(SPEECH_THEN_QUIET))
         msgs = receive_until(ws, lambda m: m["type"] == "reply_done")
-        ws.send_text(STOP)
+        assert hang_up(ws) == 1000
     turn = next(m for m in msgs if m["type"] == "turn")
     assert turn == {"type": "turn", "turn": 1, "text": "book me"}  # fell back to interim
-    assert [r["event"] for r in read_latency(tmp_path)] == [
+    assert [r["event"] for r in read_latency(tmp_path)][:4] == [
         "speech_end", "turn_end", "stt_final", "llm_first_token"]
 
 
@@ -456,7 +564,7 @@ def test_blip_is_not_a_turn(client, stt, vad, tmp_path):
         stream_frames(ws, len(vad["probs"]))
         ws.send_text(STOP)
         with pytest.raises(WebSocketDisconnect):
-            ws.receive_json()  # no vad/turn messages: straight to close
+            recv(ws)  # no vad/turn messages: straight to close
     assert stt.made[0].finalize_calls == 0
     assert not (tmp_path / "latency.jsonl").exists() or read_latency(tmp_path) == []
 
@@ -468,7 +576,7 @@ def test_two_turns_get_two_numbers(client, stt, vad, tmp_path):
         ws.send_text(START)
         stream_frames(ws, len(vad["probs"]))
         msgs = receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 2)
-        ws.send_text(STOP)
+        assert hang_up(ws) == 1000
     assert [m["turn"] for m in msgs if m["type"] == "turn"] == [1, 2]
     assert [r["turn"] for r in read_latency(tmp_path) if r["event"] == "speech_end"] == [1, 2]
 
@@ -481,8 +589,8 @@ def test_early_finalize_means_text_is_ready_when_turn_ends(client, stt, vad, tmp
     with connect(client) as ws:
         ws.send_text(START)
         stream_frames(ws, len(SPEECH_THEN_QUIET))
-        msgs = [ws.receive_json() for _ in range(4)]
-        ws.send_text(STOP)
+        msgs = [recv(ws) for _ in range(4)]
+        assert hang_up(ws) == 1000
 
     kinds = [m["type"] for m in msgs]
     assert sorted(kinds) == ["transcript", "turn", "vad", "vad"]
@@ -503,8 +611,8 @@ def test_early_finalize_with_no_answer_falls_back(client, stt, vad, tmp_path):
     with connect(client) as ws:
         ws.send_text(START)
         stream_frames(ws, len(SPEECH_THEN_QUIET))
-        msgs = [ws.receive_json() for _ in range(4)]
-        ws.send_text(STOP)
+        msgs = [recv(ws) for _ in range(4)]
+        assert hang_up(ws) == 1000
     assert stt.made[0].finalize_calls == 2  # early one, then the D-007 one at turn end
     turn = next(m for m in msgs if m["type"] == "turn")
     assert turn["text"] == "book me"         # timeout path, best available text
@@ -512,7 +620,7 @@ def test_early_finalize_with_no_answer_falls_back(client, stt, vad, tmp_path):
 
 # --- D-009: LLM replies ---
 
-from clinic_voice.prompts import FALLBACK_REPLY, SYSTEM_PROMPT  # noqa: E402
+from clinic_voice.prompts import FALLBACK_REPLY, GREETING, SYSTEM_PROMPT  # noqa: E402
 
 
 def one_turn(client, stt, vad, text="Book me for Thursday.", done="reply_done"):
@@ -522,7 +630,7 @@ def one_turn(client, stt, vad, text="Book me for Thursday.", done="reply_done"):
         ws.send_text(START)
         stream_frames(ws, len(SPEECH_THEN_QUIET))
         msgs = receive_until(ws, lambda m: m["type"] == done)
-        ws.send_text(STOP)
+        assert hang_up(ws) == 1000
     return msgs
 
 
@@ -537,6 +645,7 @@ def test_reply_streams_to_page_after_turn(client, stt, vad, llm, tmp_path):
     [request] = llm["made"][0].calls
     assert request == [
         {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "assistant", "content": GREETING},  # the agent spoke first
         {"role": "user", "content": "Book me for Thursday."},
     ]
     t = {r["event"]: r["t"] for r in read_latency(tmp_path)}
@@ -552,10 +661,10 @@ def test_second_turn_sees_conversation_so_far(client, stt, vad, llm):
         receive_until(ws, lambda m: m["type"] == "reply_done")  # reply 1 finished first
         stream_frames(ws, len(SPEECH_THEN_QUIET))
         receive_until(ws, lambda m: m["type"] == "reply_done")
-        ws.send_text(STOP)
+        assert hang_up(ws) == 1000
     second = llm["made"][0].calls[1]
-    assert [m["role"] for m in second] == ["system", "user", "assistant", "user"]
-    assert second[2]["content"] == "Sure, what time?"
+    assert [m["role"] for m in second] == ["system", "assistant", "user", "assistant", "user"]
+    assert second[3]["content"] == "Sure, what time?"
 
 
 @pytest.mark.settings(llm_history_turns=1)
@@ -567,7 +676,7 @@ def test_history_is_capped_and_starts_with_caller(client, stt, vad, llm):
         for _ in range(2):
             stream_frames(ws, len(SPEECH_THEN_QUIET))
             receive_until(ws, lambda m: m["type"] == "reply_done")
-        ws.send_text(STOP)
+        assert hang_up(ws) == 1000
     second = llm["made"][0].calls[1]
     assert [m["role"] for m in second] == ["system", "user"]  # only the newest turn
 
@@ -590,7 +699,7 @@ def test_turn_with_no_words_gets_no_reply(client, stt, vad, llm):
         rest = []
         with pytest.raises(WebSocketDisconnect):
             while True:
-                rest.append(ws.receive_json())
+                rest.append(recv(ws))
     assert llm["made"][0].calls == []
     assert not [m for m in rest if m["type"].startswith("reply")]
 
@@ -603,8 +712,139 @@ def test_new_turn_cancels_reply_still_streaming(client, stt, vad, llm):
         ws.send_text(START)
         stream_frames(ws, len(vad["probs"]))
         msgs = receive_until(ws, lambda m: m["type"] == "reply_done")
-        ws.send_text(STOP)
+        assert hang_up(ws) == 1000
     fake = llm["made"][0]
     assert fake.cancelled == 1
     assert msgs[-1]["turn"] == 2  # the only finished reply is for the newest turn
     assert not [m for m in msgs if m["type"] == "reply_done" and m["turn"] == 1]
+
+
+# --- D-010: speaking replies ---
+
+def read_raw_until_close(ws):
+    """Every message until the server closes: JSON as dicts, audio as bytes."""
+    out = []
+    while True:
+        m = ws.receive()
+        if m["type"] == "websocket.close":
+            return out, m.get("code")
+        out.append(m["bytes"] if m.get("bytes") is not None else json.loads(m["text"]))
+
+
+def test_greeting_is_spoken_first(client, tts):
+    with connect(client) as ws:
+        ws.send_text(START)
+        first = ws.receive_json()
+        second = ws.receive_json()
+        audio = ws.receive_bytes()
+        assert hang_up(ws) == 1000
+    assert first == {"type": "reply_done", "turn": 0, "text": GREETING}
+    assert second == {"type": "audio_start", "turn": 0}
+    assert len(audio) == FakeTts.CHUNK
+    assert tts["made"][0].spoken[0] == GREETING
+    assert tts["made"][0].closed  # speech socket closed at the end: billing stops
+
+
+def test_first_sentence_spoken_early_rest_in_one_more_flush(client, stt, vad, llm, tts, tmp_path):
+    llm["kwargs"] = {"pieces": ["Thank you.", " What time", " suits you", " on Thursday?"]}
+    one_turn(client, stt, vad)
+    assert tts["made"][0].spoken == [GREETING, "Thank you.", "What time suits you on Thursday?"]
+    events = [r["event"] for r in read_latency(tmp_path)]
+    assert events.index("llm_first_token") < events.index("first_sentence") < events.index("tts_first_byte")
+    assert events.index("tts_first_byte") < events.index("audio_sent")
+
+
+def test_page_playback_report_completes_the_turn_latency(client, stt, vad, llm, tts, tmp_path):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me for Thursday."}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        receive_until(ws, lambda m: m["type"] == "reply_done")
+        ws.send_text(json.dumps({"type": "playback_started", "turn": "1; drop table"}))  # junk: ignored
+        ws.send_text(json.dumps({"type": "playback_started", "turn": 99}))   # no such turn: ignored
+        ws.send_text(json.dumps({"type": "playback_started", "turn": 1}))
+        ws.send_text(json.dumps({"type": "playback_started", "turn": 1}))    # repeat: logged once
+        ws.send_text(json.dumps({"type": "playback_ended"}))
+        assert hang_up(ws) == 1000
+    rows = read_latency(tmp_path)
+    assert [r["event"] for r in rows].count("playback_started") == 1
+    assert {r["turn"] for r in rows} == {1}
+
+
+def test_speech_unavailable_at_start_call_continues_as_text(client, stt, vad, llm, tts):
+    tts["kwargs"] = {"connect_error": True}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me for Thursday."}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        assert ws.receive_json() == {"type": "reply_done", "turn": 0, "text": GREETING}
+        msgs = receive_until(ws, lambda m: m["type"] == "reply_done")
+        ws.send_text(STOP)
+        rest, code = read_raw_until_close(ws)
+    assert code == 1000
+    assert msgs[-1]["text"] == "Sure, what time?"
+    assert not [m for m in rest if isinstance(m, bytes) or m.get("type") == "audio_start"]
+
+
+def test_speech_dropping_mid_call_leaves_text_working(client, stt, vad, llm, tts, caplog):
+    tts["kwargs"] = {"drop_after_speaks": 1}  # greeting works, then Deepgram drops
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "yes"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(vad["probs"]))
+        msgs = receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 2)
+        assert hang_up(ws) == 1000
+    assert [m["turn"] for m in msgs if m["type"] == "reply_done"][-1] == 2
+    assert "tts failed mid-call" in caplog.text
+    assert len(tts["made"][0].spoken) == 2  # nothing sent to a dead socket after the drop
+
+
+def test_reply_failure_apology_is_spoken(client, stt, vad, llm, tts):
+    llm["kwargs"] = {"pieces": [], "error": "groq timeout (ReadTimeout)"}
+    one_turn(client, stt, vad, done="reply_error")
+    assert tts["made"][0].spoken == [GREETING, FALLBACK_REPLY]
+
+
+def test_new_reply_clears_speech_still_owed(client, stt, vad, llm, tts):
+    # hold: Deepgram has not finished turn 1's audio when turn 2's reply starts
+    tts["kwargs"] = {"hold": True}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "yes"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(vad["probs"]))
+        receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 2)
+        assert hang_up(ws) == 1000
+    fake = tts["made"][0]
+    # greeting still owed when turn 1's reply starts, turn 1 owed when turn 2's does
+    assert fake.clears == 2
+
+
+def test_old_audio_on_the_page_is_stopped_by_a_new_reply(client, stt, vad, llm, tts):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "yes"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        ws.send_text(STOP)
+        msgs, code = read_raw_until_close(ws)
+    json_msgs = [m for m in msgs if isinstance(m, dict)]
+    kinds = [m["type"] for m in json_msgs]
+    # the greeting's audio was sent, so the reply to turn 1 first stops it
+    assert kinds.index("audio_stop") < [i for i, m in enumerate(json_msgs)
+                                         if m["type"] == "audio_start" and m["turn"] == 1][0]
+
+
+def test_speech_while_agent_plays_is_counted_for_echo_check(client, stt, vad, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")  # the call summary is INFO
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "yes"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        ws.send_text(json.dumps({"type": "playback_started", "turn": 0}))  # greeting playing
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        assert hang_up(ws) == 1000
+    assert "speech_during_playback=1" in caplog.text

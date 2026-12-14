@@ -31,3 +31,7 @@ thoughts of harming themselves, tell them to hang up and call triple zero now.
 # Said when the reply fails (timeout, rate limit, outage). Fixed text, so it
 # works even when the model is unreachable.
 FALLBACK_REPLY = "Sorry, I didn't quite catch that. Could you say it again?"
+
+# Spoken when the call connects (D-010). Fixed text: instant, predictable,
+# and stored in history so the model knows it has already greeted.
+GREETING = "Hi, you've reached the clinic. How can I help with your appointment?"

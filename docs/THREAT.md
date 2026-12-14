@@ -26,7 +26,8 @@ model; booking only for the verified caller; confirmation read back.
 
 ## T-003 Health information leaving the building
 Callers say names, dates of birth and symptoms. Their words go to Deepgram
-and Groq. **Defences:** neither is told to retain data (Groq's default is
+and Groq; since step 6 the agent's replies (which can repeat a caller's
+name or details) also go to Deepgram to be spoken. **Defences:** neither is told to retain data (Groq's default is
 no retention or training; Deepgram's policy to be checked before any real
 caller); our own logs store lengths and counts, never transcript text;
 WAV recordings stay local and gitignored. **Gap:** recordings are kept

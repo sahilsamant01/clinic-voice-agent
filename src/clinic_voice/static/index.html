@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>clinic-voice: text replies</title>
+  <title>clinic-voice: spoken replies</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem; }
     button { font-size: 1rem; padding: .5rem 1.25rem; margin-right: .5rem; }
@@ -19,10 +19,10 @@
   </style>
 </head>
 <body>
-  <h1>Step 5: text replies</h1>
+  <h1>Step 6: spoken replies</h1>
   <p>Press Start and talk. The server decides when you've finished each turn
      (after about half a second of silence), lists it below, and the agent
-     answers in text. No voice yet: that is step 6.</p>
+     answers out loud. Headphones avoid the agent hearing itself.</p>
   <button id="start">Start</button>
   <button id="stop" disabled>Stop</button>
   <div id="status">idle</div>
@@ -42,7 +42,7 @@ const interimEl = document.getElementById("interim");
 const vadEl = document.getElementById("vad");
 const turnsEl = document.getElementById("turns");
 
-let ctx, stream, ws, framesSent = 0;
+let ctx, stream, ws, player, framesSent = 0;
 
 function setStatus(text) { statusEl.textContent = text; }
 
@@ -70,6 +70,23 @@ startBtn.onclick = async () => {
     ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
     if (ctx.sampleRate !== SAMPLE_RATE) throw new Error(`browser gave ${ctx.sampleRate} Hz`);
     await ctx.audioWorklet.addModule("capture-worklet.js");
+    await ctx.audioWorklet.addModule("playback-worklet.js");
+
+    // The agent's voice: a worklet that queues audio and plays it steadily.
+    player = new AudioWorkletNode(ctx, "playback", { numberOfInputs: 0, outputChannelCount: [1] });
+    player.connect(ctx.destination);
+    let audioTurn = 0; // which turn the audio arriving now belongs to
+    player.port.onmessage = (e) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (e.data.event === "started") {
+        // The moment sound leaves the speaker: the end of the latency chain.
+        ws.send(JSON.stringify({ type: "playback_started", turn: e.data.turn }));
+        vadEl.textContent = "agent speaking";
+      } else if (e.data.event === "drained") {
+        ws.send(JSON.stringify({ type: "playback_ended" }));
+        vadEl.textContent = "listening";
+      }
+    };
 
     const source = ctx.createMediaStreamSource(stream);
     // numberOfOutputs: 0 makes this node a sink: Chrome still runs it,
@@ -79,13 +96,34 @@ startBtn.onclick = async () => {
       processorOptions: { frameSamples: FRAME_SAMPLES },
     });
 
+    // Reset the page BEFORE connecting: the greeting can arrive any time after.
+    framesSent = 0;
+    finalsEl.textContent = interimEl.textContent = "";
+    turnsEl.textContent = "";
+    vadEl.textContent = "listening";
+
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${scheme}://${location.host}/ws/audio`);
     ws.binaryType = "arraybuffer";
     await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
     ws.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) {
+        // Agent audio: hand it to the audio thread (transfer, no copy).
+        player.port.postMessage({ turn: audioTurn, samples: e.data }, [e.data]);
+        return;
+      }
       const msg = JSON.parse(e.data);
-      if (msg.type === "transcript") {
+      if (msg.type === "audio_start") {
+        audioTurn = msg.turn;
+      } else if (msg.type === "audio_stop") {
+        player.port.postMessage({ cmd: "stop" });
+      } else if (msg.type === "reply_done" && msg.turn === 0) {
+        // The greeting: the agent speaks first.
+        const li = document.createElement("li");
+        li.dataset.turn = 0;
+        turnsEl.appendChild(li);
+        replyEl(0).textContent = msg.text;
+      } else if (msg.type === "transcript") {
         if (msg.is_final) {
           // textContent, never innerHTML: transcript text is untrusted input
           finalsEl.textContent += (finalsEl.textContent ? " " : "") + msg.text;
@@ -120,10 +158,6 @@ startBtn.onclick = async () => {
 
     ws.send(JSON.stringify({ type: "start", sample_rate: ctx.sampleRate, encoding: "linear16" }));
 
-    framesSent = 0;
-    finalsEl.textContent = interimEl.textContent = "";
-    turnsEl.textContent = "";
-    vadEl.textContent = "listening";
     node.port.onmessage = (e) => {
       if (ws.readyState !== WebSocket.OPEN) return;
       ws.send(e.data);
@@ -149,7 +183,7 @@ stopBtn.onclick = () => {
 function cleanup() {
   if (stream) stream.getTracks().forEach((t) => t.stop()); // turns off the mic light
   if (ctx && ctx.state !== "closed") ctx.close();
-  stream = ctx = null;
+  stream = ctx = player = null;
   startBtn.disabled = false;
   stopBtn.disabled = true;
 }

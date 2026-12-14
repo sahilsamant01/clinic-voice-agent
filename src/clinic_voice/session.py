@@ -26,6 +26,9 @@ A turn, start to finish:
      arrives (or the timeout fires)                send the turn's text to the page
   5. the turn has words                         -> stream an LLM reply to the page;
                                                    log llm_first_token (D-009)
+  6. the reply's first sentence is complete     -> speak it (Aura), the rest at the
+                                                   end; audio to the page; the page
+                                                   says when sound starts (D-010)
 """
 
 import asyncio
@@ -34,6 +37,7 @@ import json
 import logging
 import time
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -42,12 +46,14 @@ from typing import Protocol
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
+from clinic_voice.chunker import first_sentence
 from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError
-from clinic_voice.prompts import FALLBACK_REPLY, SYSTEM_PROMPT
+from clinic_voice.prompts import FALLBACK_REPLY, GREETING, SYSTEM_PROMPT
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
+from clinic_voice.tts import Flushed, TtsError
 from clinic_voice.vad import infer_summary
 from clinic_voice.turn import SilenceHeld, SpeechStarted, TurnConfig, TurnDetector, TurnEnded
 
@@ -95,6 +101,17 @@ class LlmClient(Protocol):
     remaining_tokens: str | None
 
     def stream(self, messages: list[dict]) -> AsyncIterator[str]: ...
+
+
+class TtsClient(Protocol):
+    """What a session needs from text-to-speech. DeepgramSpeak fits; so does the fake."""
+
+    async def connect(self) -> None: ...
+    async def speak(self, text: str) -> None: ...
+    async def clear(self) -> None: ...
+    def events(self) -> AsyncIterator[bytes | Flushed]: ...
+    async def close(self) -> None: ...
+    def summary(self) -> dict: ...
 
 
 class Vad(Protocol):
@@ -145,12 +162,15 @@ class CallSession:
         vad: Vad,
         llm: LlmClient,
         latency: LatencyLog,
+        tts: TtsClient | None = None,
     ) -> None:
         self.ws = ws
         self.settings = settings
         self.stt = stt
         self.vad = vad
         self.llm = llm
+        self.tts = tts
+        self.tts_summary: dict = {}
         self.latency = latency
         self.call_id = uuid.uuid4().hex[:8]
         self.client_gone = False
@@ -176,6 +196,14 @@ class CallSession:
         self.history: list[dict] = []
         self.reply_task: asyncio.Task | None = None
         self.replies_cancelled = 0
+        # Speech (D-010). One entry per Flush still owed by Deepgram, in
+        # order: the turn its audio belongs to.
+        self.speech_queue: deque[int] = deque()
+        self.speech_task: asyncio.Task | None = None
+        self.audio_turns: set[int] = set()     # turns whose audio has started flowing
+        self.played_turns: set[int] = set()    # turns the page said started playing
+        self.agent_playing = False             # per the page's playback reports
+        self.speech_during_playback = 0        # echo check: turns that began while the agent spoke
         # Timeline: for each frame, (audio seconds received so far, server
         # clock when it arrived). Converts the detector's audio time into
         # the clock the latency log uses.
@@ -184,13 +212,21 @@ class CallSession:
 
     async def run(self) -> None:
         # Connect to Deepgram first: if it is down, fail before creating files.
+        # Speech connects at the same time (both take ~1 s); it may fail on
+        # its own, and then the call carries on as text.
+        tts_connect = asyncio.create_task(self._connect_tts())
         try:
             await self.stt.connect()
         except SttError as e:
             log.error("stt connect failed: %s", e)  # real reason: server log only
             await self._send(STT_UNAVAILABLE)      # browser gets a generic message
+            tts_connect.cancel()
+            await asyncio.gather(tts_connect, return_exceptions=True)
+            if self.tts:
+                await self.tts.close()
             await self.ws.close(code=CLOSE_INTERNAL_ERROR)
             return
+        await tts_connect
 
         # Server picks the filename: never build a path from client input.
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -199,6 +235,9 @@ class CallSession:
 
         audio = asyncio.create_task(self._pump_audio())
         transcripts = asyncio.create_task(self._pump_transcripts())
+        if self.tts:
+            self.speech_task = asyncio.create_task(self._pump_speech())
+        await self._greet()
         try:
             # Wait for WHICHEVER loop ends first. Normally the audio loop
             # (caller pressed stop or hung up). If the transcript loop ends
@@ -225,16 +264,22 @@ class CallSession:
                 pending.append(self.waiting.timeout)
             if self.reply_task:
                 pending.append(self.reply_task)
+            if self.speech_task:
+                pending.append(self.speech_task)
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
             await self.stt.close()
+            if self.tts:
+                self.tts_summary = self.tts.summary()
+                await self.tts.close()  # stops billing
             self.recorder.close()
             log.info(
-                "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d frames=%s stt=%s "
-                "vad_infer_ms=%s close=%s",
+                "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
+                "speech_during_playback=%d frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.stats.summary(), self.stt.lag_summary(),
+                self.early_finalizes, self.replies_cancelled, self.speech_during_playback,
+                self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
 
@@ -272,8 +317,14 @@ class CallSession:
                     elif isinstance(event, TurnEnded):
                         await self._on_turn_ended(event)
             elif message.get("text") is not None:
-                if parse_control(message["text"]).get("type") == "stop":
+                control = parse_control(message["text"])
+                kind = control.get("type")
+                if kind == "stop":
                     return
+                if kind == "playback_started":
+                    self._on_playback_started(control.get("turn"))
+                elif kind == "playback_ended":
+                    self.agent_playing = False
 
     def _note_arrival(self, frame_bytes: int) -> None:
         received = self._audio_end_s[-1] if self._audio_end_s else 0.0
@@ -288,6 +339,10 @@ class CallSession:
     # --- turns ------------------------------------------------------------
 
     async def _on_speech_started(self) -> None:
+        if self.agent_playing:
+            # Either the caller talking over the agent (step 7) or the
+            # agent's own voice coming back through the mic (echo).
+            self.speech_during_playback += 1
         self.turn_number += 1
         await self._send({"type": "vad", "speaking": True, "turn": self.turn_number})
 
@@ -332,17 +387,19 @@ class CallSession:
         log.info("turn %d complete via %s, %d chars", turn.number, reason, len(text))
         await self._send({"type": "turn", "turn": turn.number, "text": text})
         if text.strip():
-            self._start_reply(turn.number, text)
+            await self._start_reply(turn.number, text)
 
     # --- replies (D-009) --------------------------------------------------
 
-    def _start_reply(self, number: int, text: str) -> None:
+    async def _start_reply(self, number: int, text: str) -> None:
         if self.reply_task and not self.reply_task.done():
             # One reply at a time: the caller has moved on, so the old
-            # answer is stale. (Interrupting a reply being SPOKEN is step 7.)
+            # answer is stale. (Stopping it the moment the caller STARTS
+            # talking is step 7; here it stops when their new turn ends.)
             self.reply_task.cancel()
             self.replies_cancelled += 1
             log.info("turn %d: previous reply cancelled by a new turn", number)
+        await self._stop_speech()
         self.history.append({"role": "user", "content": text})
         self.reply_task = asyncio.create_task(self._reply(number))
 
@@ -352,21 +409,37 @@ class CallSession:
         recent = self.history[-(2 * self.settings.llm_history_turns - 1):]
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, *recent]
         parts: list[str] = []
+        unspoken = ""          # reply text not yet sent to speech
+        spoke_first = False
         try:
             async for piece in self.llm.stream(messages):
                 if not parts:
                     self.latency.mark(self.call_id, number, Event.LLM_FIRST_TOKEN)
                 parts.append(piece)
                 await self._send({"type": "reply_delta", "turn": number, "text": piece})
+                unspoken += piece
+                if not spoke_first and (split := first_sentence(unspoken)):
+                    # Speak sentence 1 now, while the LLM writes the rest.
+                    sentence, unspoken = split
+                    spoke_first = True
+                    self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
+                    await self._say(number, sentence)
         except LlmError as e:
             log.error("turn %d: reply failed: %s", number, e)
             self.history.append({"role": "assistant", "content": FALLBACK_REPLY})
             await self._send({"type": "reply_error", "turn": number, "text": FALLBACK_REPLY})
+            await self._say(number, FALLBACK_REPLY)
             return
         except asyncio.CancelledError:
             if parts:  # keep what was produced so the model knows what it began to say
                 self.history.append({"role": "assistant", "content": "".join(parts).strip()})
             raise
+
+        # Everything after sentence 1 goes in ONE more Flush (20 a minute max).
+        if unspoken.strip():
+            if not spoke_first:  # the whole reply was one sentence
+                self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
+            await self._say(number, unspoken.strip())
 
         reply = "".join(parts).strip()
         self.history.append({"role": "assistant", "content": reply})
@@ -377,6 +450,81 @@ class CallSession:
             self.llm.remaining_tokens,
         )
         await self._send({"type": "reply_done", "turn": number, "text": reply})
+
+    # --- speech out (D-010) ------------------------------------------------
+
+    async def _connect_tts(self) -> None:
+        if not self.tts:
+            return
+        try:
+            await self.tts.connect()
+        except TtsError as e:
+            log.error("tts connect failed, replies will be text only: %s", e)
+            self.tts = None
+
+    async def _greet(self) -> None:
+        """Turn 0: the agent speaks first."""
+        self.history.append({"role": "assistant", "content": GREETING})
+        await self._send({"type": "reply_done", "turn": 0, "text": GREETING})
+        await self._say(0, GREETING)
+
+    async def _say(self, number: int, text: str) -> None:
+        if not self.tts:
+            return  # speech is off or failed: the text is already on the page
+        try:
+            self.speech_queue.append(number)
+            await self.tts.speak(text)
+        except TtsError as e:
+            self._speech_failed(e)
+
+    async def _stop_speech(self) -> None:
+        """A newer reply replaces whatever the agent is saying or about to say."""
+        if self.tts and self.speech_queue:
+            try:
+                await self.tts.clear()  # Deepgram stops; the client drops leftovers
+            except TtsError as e:
+                self._speech_failed(e)
+        self.speech_queue.clear()
+        if self.audio_turns:
+            await self._send({"type": "audio_stop"})  # page empties its playback queue
+
+    async def _pump_speech(self) -> None:
+        try:
+            async for item in self.tts.events():
+                if isinstance(item, Flushed):
+                    if self.speech_queue:
+                        self.speech_queue.popleft()
+                    continue
+                if not self.speech_queue:
+                    continue  # nobody is waiting for this audio
+                number = self.speech_queue[0]
+                if number not in self.audio_turns:
+                    self.audio_turns.add(number)
+                    if number:
+                        self.latency.mark(self.call_id, number, Event.TTS_FIRST_BYTE)
+                    await self._send({"type": "audio_start", "turn": number})
+                    await self._send_bytes(item)
+                    if number:
+                        self.latency.mark(self.call_id, number, Event.AUDIO_SENT)
+                else:
+                    await self._send_bytes(item)
+        except TtsError as e:
+            self._speech_failed(e)
+
+    def _speech_failed(self, error: TtsError) -> None:
+        log.error("tts failed mid-call, replies will be text only: %s", error)
+        if self.tts:
+            self.tts_summary = self.tts.summary()
+        self.tts = None
+        self.speech_queue.clear()
+
+    def _on_playback_started(self, number) -> None:
+        self.agent_playing = True
+        if not isinstance(number, int) or isinstance(number, bool):
+            return  # malformed report: ignore, never crash on page input
+        if 0 < number <= self.turn_number and number not in self.played_turns:
+            self.played_turns.add(number)
+            self.latency.mark(self.call_id, number, Event.PLAYBACK_STARTED)
 
     def _covered(self, speech_end_s: float) -> bool:
         return self.finals_cover_s >= speech_end_s - COVER_TOLERANCE_S
@@ -405,6 +553,14 @@ class CallSession:
             # speech_end (the words came in an earlier final).
             if t.is_final and self.waiting and self._covered(self.waiting.speech_end_s):
                 await self._complete_turn(reason="final")
+
+    async def _send_bytes(self, data: bytes) -> None:
+        if self.client_gone:
+            return
+        try:
+            await self.ws.send_bytes(data)
+        except (WebSocketDisconnect, RuntimeError, OSError):
+            self.client_gone = True
 
     async def _send(self, data: dict) -> None:
         if self.client_gone:

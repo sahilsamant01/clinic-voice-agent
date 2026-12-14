@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from clinic_voice.config import Settings, get_settings
 from clinic_voice.latency import LatencyLog
 from clinic_voice.llm import GroqChat
+from clinic_voice.tts import DeepgramSpeak
 from clinic_voice.session import (
     CLOSE_POLICY_VIOLATION,
     CLOSE_UNSUPPORTED_DATA,
@@ -22,6 +23,7 @@ from clinic_voice.session import (
     CallSession,
     LlmClient,
     SttClient,
+    TtsClient,
     is_valid_start,
 )
 from clinic_voice.stt import DeepgramStream
@@ -54,6 +56,15 @@ def groq_factory(settings: Settings) -> LlmClient:
     )
 
 
+def aura_factory(settings: Settings) -> TtsClient:
+    return DeepgramSpeak(
+        url=settings.tts_url,
+        api_key=settings.deepgram_api_key,
+        model=settings.tts_model,
+        sample_rate=EXPECTED_SAMPLE_RATE,
+    )
+
+
 def silero_factory() -> SileroVad:
     # New per-call state on the one model session loaded at startup.
     return SileroVad(app.state.vad_model)
@@ -81,6 +92,7 @@ app = FastAPI(title="clinic-voice", lifespan=lifespan)
 app.state.stt_factory = deepgram_factory
 app.state.vad_factory = silero_factory
 app.state.llm_factory = groq_factory
+app.state.tts_factory = aura_factory
 
 
 @app.get("/health")
@@ -120,6 +132,7 @@ async def audio_ws(ws: WebSocket) -> None:
         stt=app.state.stt_factory(settings),
         vad=app.state.vad_factory(),
         llm=app.state.llm_factory(settings),
+        tts=app.state.tts_factory(settings),
         latency=app.state.latency_log,
     ).run()
 
