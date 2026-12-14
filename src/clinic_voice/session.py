@@ -29,6 +29,9 @@ A turn, start to finish:
   6. the reply's first sentence is complete     -> speak it (Aura), the rest at the
                                                    end; audio to the page; the page
                                                    says when sound starts (D-010)
+  *. the caller starts talking while the agent  -> barge-in: stop the reply, the
+     has the floor (stricter: 250 ms of speech)    speech and the page at once; keep
+                                                   only what was heard (D-011)
 """
 
 import asyncio
@@ -46,11 +49,12 @@ from typing import Protocol
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
+from clinic_voice.bargein import echo_score, for_model, heard_text
 from clinic_voice.chunker import first_sentence
 from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError
-from clinic_voice.prompts import FALLBACK_REPLY, GREETING, SYSTEM_PROMPT
+from clinic_voice.prompts import FALLBACK_REPLY, GO_AHEAD, GREETING, SYSTEM_PROMPT
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
 from clinic_voice.tts import Flushed, TtsError
@@ -185,6 +189,7 @@ class CallSession:
             min_speech_s=settings.turn_min_speech_ms / 1000,
             silence_s=settings.turn_silence_ms / 1000,
             early_s=settings.early_finalize_ms / 1000,
+            barge_in_min_speech_s=settings.barge_in_min_speech_ms / 1000,
         ))
         self.turn_number = 0
         self.final_texts: list[str] = []  # finals since the last turn was sent
@@ -204,6 +209,15 @@ class CallSession:
         self.played_turns: set[int] = set()    # turns the page said started playing
         self.agent_playing = False             # per the page's playback reports
         self.speech_during_playback = 0        # echo check: turns that began while the agent spoke
+        # Barge-in (D-011)
+        self.reply_turn: int | None = None     # turn of the agent's current reply (0 = greeting)
+        self.reply_index: dict[int, int] = {}  # turn -> index of its reply in history
+        self.spoken: dict[int, list[dict]] = {}  # turn -> chunks sent to speech, in order
+        self.last_audio_turn: int | None = None
+        self.pending_stop: tuple[int, int] | None = None  # (agent turn, caller turn) awaiting page report
+        self.barge_context: dict[int, str] = {}  # caller turn -> what the agent was saying
+        self.barge_ins = 0
+        self.untimed_turns: set[int] = set()   # fixed lines, not model replies: kept out of latency stats
         # Timeline: for each frame, (audio seconds received so far, server
         # clock when it arrived). Converts the detector's audio time into
         # the clock the latency log uses.
@@ -276,9 +290,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "speech_during_playback=%d frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "barge_ins=%d speech_during_playback=%d frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.speech_during_playback,
+                self.early_finalizes, self.replies_cancelled, self.barge_ins, self.speech_during_playback,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -308,9 +322,10 @@ class CallSession:
                 self._note_arrival(len(frame))
                 await self.stt.send_audio(frame)  # Deepgram first: it's the slow path
                 for window_end_s, prob in self.vad.process(frame):
+                    self.detector.agent_has_floor = self._agent_has_floor()
                     event = self.detector.feed(prob, window_end_s, self.vad.window_s)
                     if isinstance(event, SpeechStarted):
-                        await self._on_speech_started()
+                        await self._on_speech_started(event)
                     elif isinstance(event, SilenceHeld):
                         self.early_finalizes += 1
                         await self.stt.finalize()  # get text DURING the wait (D-008)
@@ -324,7 +339,9 @@ class CallSession:
                 if kind == "playback_started":
                     self._on_playback_started(control.get("turn"))
                 elif kind == "playback_ended":
-                    self.agent_playing = False
+                    self._on_playback_ended(control.get("turn"))
+                elif kind == "playback_stopped":
+                    self._on_playback_stopped(control.get("turn"), control.get("played_ms"))
 
     def _note_arrival(self, frame_bytes: int) -> None:
         received = self._audio_end_s[-1] if self._audio_end_s else 0.0
@@ -338,11 +355,11 @@ class CallSession:
 
     # --- turns ------------------------------------------------------------
 
-    async def _on_speech_started(self) -> None:
+    async def _on_speech_started(self, event: SpeechStarted) -> None:
         if self.agent_playing:
-            # Either the caller talking over the agent (step 7) or the
-            # agent's own voice coming back through the mic (echo).
             self.speech_during_playback += 1
+        if self._agent_has_floor():
+            await self._barge_in(event.at_s)
         self.turn_number += 1
         await self._send({"type": "vad", "speaking": True, "turn": self.turn_number})
 
@@ -385,9 +402,19 @@ class CallSession:
         # Log length only, never the words: callers to a clinic say names,
         # dates of birth and symptoms. Logs are not the place for that.
         log.info("turn %d complete via %s, %d chars", turn.number, reason, len(text))
+        interrupted = turn.number in self.barge_context
+        if interrupted:
+            # Only a number is logged: how much of what the caller "said" was
+            # the agent's own words. High = the agent heard itself (echo).
+            log.info("turn %d interrupted the agent; echo_score=%.2f",
+                     turn.number, echo_score(text, self.barge_context.pop(turn.number)))
         await self._send({"type": "turn", "turn": turn.number, "text": text})
         if text.strip():
             await self._start_reply(turn.number, text)
+        elif interrupted:
+            # The agent stopped for a sound with no words: hand the floor
+            # back out loud rather than leave the caller in silence.
+            await self._go_ahead(turn.number)
 
     # --- replies (D-009) --------------------------------------------------
 
@@ -401,13 +428,14 @@ class CallSession:
             log.info("turn %d: previous reply cancelled by a new turn", number)
         await self._stop_speech()
         self.history.append({"role": "user", "content": text})
+        self.reply_turn = number
         self.reply_task = asyncio.create_task(self._reply(number))
 
     async def _reply(self, number: int) -> None:
         # Last N caller turns and the replies between them; always starts
         # with a caller message (2N-1 entries, since history ends on the caller).
         recent = self.history[-(2 * self.settings.llm_history_turns - 1):]
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}, *recent]
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}, *for_model(recent)]
         parts: list[str] = []
         unspoken = ""          # reply text not yet sent to speech
         spoke_first = False
@@ -426,13 +454,16 @@ class CallSession:
                     await self._say(number, sentence)
         except LlmError as e:
             log.error("turn %d: reply failed: %s", number, e)
-            self.history.append({"role": "assistant", "content": FALLBACK_REPLY})
+            self._add_reply(number, FALLBACK_REPLY)
             await self._send({"type": "reply_error", "turn": number, "text": FALLBACK_REPLY})
             await self._say(number, FALLBACK_REPLY)
             return
         except asyncio.CancelledError:
-            if parts:  # keep what was produced so the model knows what it began to say
-                self.history.append({"role": "assistant", "content": "".join(parts).strip()})
+            # Keep only whole sentences already sent to speech: a half-written
+            # fragment in history makes the model write fragments (D-011).
+            said = " ".join(c["text"] for c in self.spoken.get(number, []))
+            if said:
+                self._add_reply(number, said)
             raise
 
         # Everything after sentence 1 goes in ONE more Flush (20 a minute max).
@@ -442,7 +473,13 @@ class CallSession:
             await self._say(number, unspoken.strip())
 
         reply = "".join(parts).strip()
-        self.history.append({"role": "assistant", "content": reply})
+        if not reply:
+            # Never leave the caller in silence (seen live, D-011).
+            log.warning("turn %d: model returned an empty reply; using the fallback", number)
+            reply = FALLBACK_REPLY
+            self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
+            await self._say(number, reply)
+        self._add_reply(number, reply)
         usage = self.llm.last_usage or {}
         log.info(
             "turn %d reply %d chars, tokens in=%s out=%s, tpm_remaining=%s",
@@ -462,9 +499,21 @@ class CallSession:
             log.error("tts connect failed, replies will be text only: %s", e)
             self.tts = None
 
+    def _add_reply(self, number: int, text: str) -> None:
+        self.reply_index[number] = len(self.history)
+        self.history.append({"role": "assistant", "content": text})
+
+    async def _go_ahead(self, number: int) -> None:
+        self.untimed_turns.add(number)
+        self.reply_turn = number
+        self._add_reply(number, GO_AHEAD)
+        await self._send({"type": "reply_done", "turn": number, "text": GO_AHEAD})
+        await self._say(number, GO_AHEAD)
+
     async def _greet(self) -> None:
         """Turn 0: the agent speaks first."""
-        self.history.append({"role": "assistant", "content": GREETING})
+        self.reply_turn = 0
+        self._add_reply(0, GREETING)
         await self._send({"type": "reply_done", "turn": 0, "text": GREETING})
         await self._say(0, GREETING)
 
@@ -473,6 +522,7 @@ class CallSession:
             return  # speech is off or failed: the text is already on the page
         try:
             self.speech_queue.append(number)
+            self.spoken.setdefault(number, []).append({"text": text, "bytes": 0, "done": False})
             await self.tts.speak(text)
         except TtsError as e:
             self._speech_failed(e)
@@ -493,18 +543,25 @@ class CallSession:
             async for item in self.tts.events():
                 if isinstance(item, Flushed):
                     if self.speech_queue:
-                        self.speech_queue.popleft()
+                        chunk = self._open_chunk(self.speech_queue.popleft())
+                        if chunk:
+                            chunk["done"] = True
                     continue
                 if not self.speech_queue:
                     continue  # nobody is waiting for this audio
                 number = self.speech_queue[0]
+                chunk = self._open_chunk(number)
+                if chunk:
+                    chunk["bytes"] += len(item)
                 if number not in self.audio_turns:
                     self.audio_turns.add(number)
-                    if number:
+                    self.last_audio_turn = number
+                    self.agent_playing = True  # on its way to the speaker
+                    if self._timed(number):
                         self.latency.mark(self.call_id, number, Event.TTS_FIRST_BYTE)
                     await self._send({"type": "audio_start", "turn": number})
                     await self._send_bytes(item)
-                    if number:
+                    if self._timed(number):
                         self.latency.mark(self.call_id, number, Event.AUDIO_SENT)
                 else:
                     await self._send_bytes(item)
@@ -518,11 +575,78 @@ class CallSession:
         self.tts = None
         self.speech_queue.clear()
 
+    def _timed(self, number: int) -> bool:
+        """Turns whose speech counts in the latency stats: model replies only."""
+        return number > 0 and number not in self.untimed_turns
+
+    def _open_chunk(self, number: int) -> dict | None:
+        """The first chunk of `number` whose audio is still arriving."""
+        return next((c for c in self.spoken.get(number, []) if not c["done"]), None)
+
+    # --- barge-in (D-011) -------------------------------------------------
+
+    def _agent_has_floor(self) -> bool:
+        writing = self.reply_task is not None and not self.reply_task.done()
+        return writing or bool(self.speech_queue) or self.agent_playing
+
+    async def _barge_in(self, speech_at_s: float) -> None:
+        caller_turn = self.turn_number + 1
+        agent_turn = self.reply_turn
+        self.barge_ins += 1
+        self.latency.mark(self.call_id, caller_turn, Event.BARGE_IN_SPEECH, at=self._clock_at(speech_at_s))
+        if self.reply_task and not self.reply_task.done():
+            self.reply_task.cancel()
+            # Wait for it to finish cancelling: its partial text must be in
+            # history before we trim it below.
+            await asyncio.gather(self.reply_task, return_exceptions=True)
+        if agent_turn is not None:
+            self.barge_context[caller_turn] = " ".join(c["text"] for c in self.spoken.get(agent_turn, []))
+        await self._stop_speech()
+        log.info("turn %d: caller barged in on agent turn %s", caller_turn, agent_turn)
+        if agent_turn is not None and agent_turn in self.audio_turns:
+            # Sound may be playing: the page reports how much was heard.
+            self.pending_stop = (agent_turn, caller_turn)
+        else:
+            # No audio ever reached the page: the agent was already silent.
+            self.latency.mark(self.call_id, caller_turn, Event.AGENT_STOPPED)
+            if agent_turn is not None:
+                self._keep_heard(agent_turn, played_ms=0)
+
+    def _keep_heard(self, agent_turn: int, played_ms: float) -> None:
+        """Note in history how much of the agent's reply the caller heard."""
+        index = self.reply_index.get(agent_turn)
+        if index is None:
+            return
+        chunks = [(c["text"], c["bytes"] / 32 if c["done"] else None) for c in self.spoken.get(agent_turn, [])]
+        full = " ".join(text for text, _ in chunks)
+        heard = heard_text(chunks, played_ms)
+        if chunks and heard == full and self.history[index]["content"] == full:
+            return  # everything was heard
+        self.history[index]["heard"] = heard  # for_model turns this into a note
+        log.info("agent turn %d cut off: %d of %d chars heard", agent_turn, len(heard), len(full))
+
+    def _on_playback_stopped(self, number, played_ms) -> None:
+        self.agent_playing = False
+        if not self.pending_stop:
+            return
+        agent_turn, caller_turn = self.pending_stop
+        self.pending_stop = None
+        self.latency.mark(self.call_id, caller_turn, Event.AGENT_STOPPED)
+        ok = isinstance(played_ms, (int, float)) and not isinstance(played_ms, bool) and played_ms >= 0
+        same_turn = number == agent_turn
+        self._keep_heard(agent_turn, played_ms if ok and same_turn else 0)
+
+    def _on_playback_ended(self, number) -> None:
+        # Ignore a late "finished" for an older turn while newer audio plays.
+        if isinstance(number, int) and self.last_audio_turn is not None and number < self.last_audio_turn:
+            return
+        self.agent_playing = False
+
     def _on_playback_started(self, number) -> None:
         self.agent_playing = True
         if not isinstance(number, int) or isinstance(number, bool):
             return  # malformed report: ignore, never crash on page input
-        if 0 < number <= self.turn_number and number not in self.played_turns:
+        if 0 < number <= self.turn_number and number not in self.played_turns and self._timed(number):
             self.played_turns.add(number)
             self.latency.mark(self.call_id, number, Event.PLAYBACK_STARTED)
 

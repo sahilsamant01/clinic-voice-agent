@@ -141,3 +141,18 @@ def test_report_shows_stages_before_any_turn_is_complete(tmp_path):
     turn_end = next(l for l in text.splitlines() if l.startswith("turn_end"))
     assert turn_end.split() == ["turn_end", "2", "510", "510", "510"]
     assert "no complete turns yet" in text
+
+
+def test_report_has_barge_in_section(tmp_path):
+    clock = FakeClock()
+    path = tmp_path / "lat.jsonl"
+    log = LatencyLog(path, clock=clock)
+    for turn, stop_ms in enumerate([200, 250, 280, 400], start=1):
+        clock.now = turn * 10.0
+        log.mark("s1", turn, Event.BARGE_IN_SPEECH)
+        clock.now = turn * 10.0 + stop_ms / 1000
+        log.mark("s1", turn, Event.AGENT_STOPPED)
+    log.close()
+    text = report(load(path))
+    assert "barge-in: n=4 p50=250 ms, p95 = 400 ms, target < 300 ms: FAIL" in text
+    assert "barge_in_speech" not in text and "agent_stopped" not in text  # not turn stages

@@ -17,6 +17,11 @@ States:
 
 Two thresholds (start 0.5, end 0.35) are *hysteresis*: a score hovering
 around one line can't flip the state back and forth every 32 ms.
+
+While the agent is talking (`agent_has_floor`, set by the session) speech
+must last barge_in_min_speech_s instead of min_speech_s before it counts:
+a short "mm", a cough or a blip of the agent's own echo should not cut the
+agent off (D-011).
 """
 
 from dataclasses import dataclass
@@ -30,12 +35,15 @@ class TurnConfig:
     min_speech_s: float = 0.15   # shorter blips (cough, click) are ignored
     silence_s: float = 0.5       # quiet this long ends the turn
     early_s: float = 0.2         # quiet this long: ask STT for text early (0 = off)
+    barge_in_min_speech_s: float = 0.25  # min_speech while the agent is talking
 
     def __post_init__(self) -> None:
         if not 0 < self.end_threshold <= self.start_threshold < 1:
             raise ValueError("need 0 < end_threshold <= start_threshold < 1")
         if not 0 <= self.early_s < self.silence_s:
             raise ValueError("need 0 <= early_s < silence_s")
+        if self.barge_in_min_speech_s < self.min_speech_s:
+            raise ValueError("need barge_in_min_speech_s >= min_speech_s")
 
 
 @dataclass(frozen=True)
@@ -75,6 +83,7 @@ class TurnDetector:
         self._speech_start_s = 0.0
         self._quiet_since_s = 0.0
         self._early_sent = False  # SilenceHeld at most once per pause
+        self.agent_has_floor = False  # set by the session before each window
 
     def feed(self, prob: float, window_end_s: float, window_s: float) -> TurnEvent | None:
         """One VAD window: its speech probability and where it ends in audio time."""
@@ -111,7 +120,9 @@ class TurnDetector:
         return None
 
     def _check_pending(self, now_s: float) -> SpeechStarted | None:
-        if now_s - self._speech_start_s >= self.config.min_speech_s - 1e-9:
+        c = self.config
+        needed = c.barge_in_min_speech_s if self.agent_has_floor else c.min_speech_s
+        if now_s - self._speech_start_s >= needed - 1e-9:
             self.state = State.SPEAKING
             return SpeechStarted(at_s=self._speech_start_s)
         return None

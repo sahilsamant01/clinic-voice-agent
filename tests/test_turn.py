@@ -13,9 +13,11 @@ W = 0.1  # window length in these tests
 NO_EARLY = TurnConfig(early_s=0)  # most tests are about the turn itself
 
 
-def run(probs, config=NO_EARLY):
-    """Feed probabilities one window each; return (window_end_s, event) pairs."""
+def run(probs, config=NO_EARLY, floor=False):
+    """Feed probabilities one window each; return (window_end_s, event) pairs.
+    floor=True: the agent is talking (stricter speech start, D-011)."""
     detector = TurnDetector(config)
+    detector.agent_has_floor = floor
     events = []
     for i, p in enumerate(probs, start=1):
         event = detector.feed(p, round(i * W, 3), W)
@@ -120,3 +122,25 @@ def test_early_zero_turns_it_off():
 def test_early_must_be_shorter_than_silence():
     with pytest.raises(ValueError):
         TurnConfig(early_s=0.5, silence_s=0.5)
+
+
+# --- D-011: stricter start while the agent is talking ---
+
+def test_speech_needs_250_ms_while_agent_talks():
+    # 200 ms of speech: enough normally (150 ms), not while the agent talks
+    short = [0.9] * 2 + [0.0] * 8
+    assert run(short)[0][0] == (0.2, SpeechStarted(at_s=0.0))
+    assert run(short, floor=True)[0] == []
+    # 300 ms: an interruption, confirmed after the 3rd window
+    longer = [0.9] * 3 + [0.0] * 8
+    assert run(longer, floor=True)[0][0] == (0.3, SpeechStarted(at_s=0.0))
+
+
+def test_floor_off_behaves_as_before():
+    probs = [0.9] * 4 + [0.0] * 8
+    assert run(probs, floor=False)[0] == run(probs)[0]
+
+
+def test_barge_in_bar_cannot_be_below_normal_bar():
+    with pytest.raises(ValueError):
+        TurnConfig(min_speech_s=0.3, barge_in_min_speech_s=0.2)

@@ -296,6 +296,18 @@ def recv(ws):
         return data
 
 
+def greeting_heard(ws):
+    """Act like the page after the greeting: wait for its audio, then report
+    it played and finished. Otherwise the agent still 'has the floor' and
+    the caller's first words count as interrupting it (D-011)."""
+    while True:
+        m = ws.receive()
+        if m.get("bytes") is not None:
+            break
+    ws.send_text(json.dumps({"type": "playback_started", "turn": 0}))
+    ws.send_text(json.dumps({"type": "playback_ended", "turn": 0}))
+
+
 def hang_up(ws):
     """Send stop and wait for the server to close the call, like the page
     does. Leaving straight after stop makes the test client CANCEL the app
@@ -510,6 +522,7 @@ def test_turn_detected_finalized_and_logged(client, stt, vad, tmp_path):
     stt.kwargs = {"final_on_finalize": "Book me for Thursday."}
     with connect(client) as ws:
         ws.send_text(START)
+        greeting_heard(ws)
         stream_frames(ws, 30)  # quiet + speech: speech ends at frame 30
         time.sleep(0.3)        # real gap between the last speech and the quiet
         for i in range(30, len(SPEECH_THEN_QUIET)):
@@ -548,6 +561,7 @@ def test_turn_completes_on_timeout_with_best_text(client, stt, vad, tmp_path):
     }
     with connect(client) as ws:
         ws.send_text(START)
+        greeting_heard(ws)
         stream_frames(ws, len(SPEECH_THEN_QUIET))
         msgs = receive_until(ws, lambda m: m["type"] == "reply_done")
         assert hang_up(ws) == 1000
@@ -620,7 +634,7 @@ def test_early_finalize_with_no_answer_falls_back(client, stt, vad, tmp_path):
 
 # --- D-009: LLM replies ---
 
-from clinic_voice.prompts import FALLBACK_REPLY, GREETING, SYSTEM_PROMPT  # noqa: E402
+from clinic_voice.prompts import FALLBACK_REPLY, GO_AHEAD, GREETING, SYSTEM_PROMPT  # noqa: E402
 
 
 def one_turn(client, stt, vad, text="Book me for Thursday.", done="reply_done"):
@@ -693,6 +707,7 @@ def test_turn_with_no_words_gets_no_reply(client, stt, vad, llm):
     stt.kwargs = {"final_on_finalize": ""}  # noise: a turn, but no words
     with connect(client) as ws:
         ws.send_text(START)
+        greeting_heard(ws)  # agent silent: noise is ignored (over the agent: see go_ahead test)
         stream_frames(ws, len(SPEECH_THEN_QUIET))
         receive_until(ws, lambda m: m["type"] == "turn")
         ws.send_text(STOP)
@@ -848,3 +863,135 @@ def test_speech_while_agent_plays_is_counted_for_echo_check(client, stt, vad, tt
         stream_frames(ws, len(SPEECH_THEN_QUIET))
         assert hang_up(ws) == 1000
     assert "speech_during_playback=1" in caplog.text
+
+
+# --- D-011: barge-in ---
+
+def read_until_type(ws, kind):
+    """Read raw messages until a JSON message of this type (speech included)."""
+    while True:
+        m = ws.receive()
+        if m["type"] == "websocket.close":
+            raise AssertionError(f"closed before {kind}")
+        if m.get("text") is not None and json.loads(m["text"]).get("type") == kind:
+            return json.loads(m["text"])
+
+
+def stream_range(ws, start, stop):
+    for i in range(start, stop):
+        ws.send_bytes(tone_frame(i))
+
+
+def test_talking_over_the_greeting_stops_it_and_keeps_only_what_was_heard(
+        client, stt, vad, llm, tts, tmp_path):
+    vad["probs"] = SPEECH_THEN_QUIET          # speech from frame 5, 25 frames long
+    stt.kwargs = {"final_on_finalize": "Thursday please"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        read_until_type(ws, "audio_start")    # greeting audio on its way
+        ws.send_text(json.dumps({"type": "playback_started", "turn": 0}))
+        stream_range(ws, 0, 20)               # 15 frames = 300 ms of speech: over the 250 ms bar
+        read_until_type(ws, "audio_stop")     # the server told the page to go quiet
+        # The page: 40 of the greeting's 80 ms were heard.
+        ws.send_text(json.dumps({"type": "playback_stopped", "turn": 0, "played_ms": 40}))
+        stream_range(ws, 20, len(SPEECH_THEN_QUIET))
+        receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 1)
+        assert hang_up(ws) == 1000
+
+    # The full greeting stays (a cut-off fragment makes the model write
+    # cut-off replies: live run + Groq A/B, D-011), then a note says what
+    # was actually heard.
+    history = llm["made"][0].calls[0]
+    assert history[1] == {"role": "assistant", "content": GREETING}
+    assert history[2] == {"role": "system", "content":
+                          'The caller interrupted your last reply. They only heard: "Hi, you\'ve reached the clinic. How"'}
+    assert history[3] == {"role": "user", "content": "Thursday please"}
+    t = {r["event"]: r["t"] for r in read_latency(tmp_path) if r["turn"] == 1}
+    assert t["barge_in_speech"] <= t["agent_stopped"]
+
+
+def test_short_mm_while_agent_talks_does_not_interrupt(client, stt, vad, tts):
+    vad["probs"] = [0.0] * 5 + [0.9] * 10 + [0.0] * 40   # 200 ms: a "mm"
+    with connect(client) as ws:
+        ws.send_text(START)
+        read_until_type(ws, "audio_start")
+        ws.send_text(json.dumps({"type": "playback_started", "turn": 0}))
+        stream_frames(ws, len(vad["probs"]))
+        ws.send_text(STOP)
+        msgs, code = read_raw_until_close(ws)
+    kinds = [m.get("type") for m in msgs if isinstance(m, dict)]
+    assert "audio_stop" not in kinds and "vad" not in kinds   # agent kept talking, no turn
+    assert code == 1000
+
+
+def test_barge_in_while_reply_is_being_written_cancels_it(client, stt, vad, llm, tts, tmp_path):
+    llm["kwargs"] = {"delay_s": 0.3}           # reply 1 still being written when turn 2 starts
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "yes"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        greeting_heard(ws)
+        stream_frames(ws, len(vad["probs"]))
+        receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 2)
+        assert hang_up(ws) == 1000
+    fake = llm["made"][0]
+    assert fake.cancelled == 1
+    # Reply 1 was cancelled before its first word: nothing was said or
+    # heard, so it is not in history at all (D-011).
+    assert [m["role"] for m in fake.calls[1]] == ["system", "assistant", "user", "user"]
+    t = {r["event"]: r["t"] for r in read_latency(tmp_path) if r["turn"] == 2}
+    assert t["agent_stopped"] - t["barge_in_speech"] < 0.5   # stopped as soon as it was sure
+
+
+def test_echo_is_scored_when_the_agent_interrupts_itself(client, stt, vad, llm, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "you've reached the clinic"}  # the agent's own words
+    with connect(client) as ws:
+        ws.send_text(START)
+        read_until_type(ws, "audio_start")
+        ws.send_text(json.dumps({"type": "playback_started", "turn": 0}))
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        ws.send_text(json.dumps({"type": "playback_stopped", "turn": 0, "played_ms": 80}))
+        receive_until(ws, lambda m: m["type"] == "reply_done")
+        assert hang_up(ws) == 1000
+    assert "caller barged in on agent turn 0" in caplog.text
+    assert "echo_score=1.00" in caplog.text
+    assert "you've reached" not in caplog.text.split("echo_score")[0].rsplit("\n", 1)[-1]  # no words logged
+
+
+def test_empty_model_reply_speaks_the_fallback(client, stt, vad, llm, tts):
+    llm["kwargs"] = {"pieces": [""]}          # the model returns nothing
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "hello"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        greeting_heard(ws)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        done = receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 1)
+        assert hang_up(ws) == 1000
+    assert done[-1]["text"] == FALLBACK_REPLY  # never silent
+    assert FALLBACK_REPLY in tts["made"][0].spoken
+
+
+def test_interruption_with_no_words_says_go_ahead(client, stt, vad, llm, tts, tmp_path):
+    # Live, call 3: a short "hi" over the greeting came back as empty text,
+    # and the agent fell silent. Now it hands the floor back out loud.
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ""}
+    with connect(client) as ws:
+        ws.send_text(START)
+        read_until_type(ws, "audio_start")
+        ws.send_text(json.dumps({"type": "playback_started", "turn": 0}))
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        ws.send_text(json.dumps({"type": "playback_stopped", "turn": 0, "played_ms": 40}))
+        done = receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 1)
+        read_until_type(ws, "audio_start")
+        ws.send_text(json.dumps({"type": "playback_started", "turn": 1}))
+        assert hang_up(ws) == 1000
+    assert done[-1]["text"] == GO_AHEAD
+    assert GO_AHEAD in tts["made"][0].spoken
+    assert not llm["made"] or not llm["made"][0].calls          # no model call for it
+    events = {r["event"] for r in read_latency(tmp_path) if r["turn"] == 1}
+    assert "playback_started" not in events and "tts_first_byte" not in events  # not a timed reply
+

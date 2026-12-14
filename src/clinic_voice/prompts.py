@@ -35,3 +35,8 @@ FALLBACK_REPLY = "Sorry, I didn't quite catch that. Could you say it again?"
 # Spoken when the call connects (D-010). Fixed text: instant, predictable,
 # and stored in history so the model knows it has already greeted.
 GREETING = "Hi, you've reached the clinic. How can I help with your appointment?"
+
+# Said when the caller cut the agent off but no words came through (a short
+# "hi", a cough): the agent has stopped, so it hands the floor back out loud
+# instead of leaving silence (D-011, live run 2).
+GO_AHEAD = "Sorry, go ahead."

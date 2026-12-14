@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     # Ask Deepgram for final text after this much quiet, during the wait
     # (D-008). 0 = off (only ask when the turn has ended).
     early_finalize_ms: int = Field(default=200, ge=0)
+    # Speech must last this long to interrupt the agent (D-011).
+    barge_in_min_speech_ms: int = Field(default=250, gt=0)
     # After a turn ends: how long to wait for Deepgram's final text.
     finalize_timeout_ms: int = Field(default=1000, gt=0)
     # LLM replies (D-009). Fallback model: openai/gpt-oss-20b with "low".

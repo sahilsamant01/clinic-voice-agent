@@ -549,3 +549,64 @@ Open: greeting start clipped. Code path checked (player created ~1 s
 before the greeting; worklet plays from sample 0), so likely output
 device wake-up or a Bluetooth headset profile switch. Turn 0 is not in
 the latency log, so unproven.
+
+---
+
+## D-011 Step 7: barge-in, the caller can interrupt the agent (2026-12-14)
+
+**Context.** Since step 6 the agent only stops when the caller's NEW turn
+ends (~0.5 s after they stop talking), so it talks over them. A voice
+agent must give way as soon as the caller starts.
+
+**Decision.**
+- "Agent has the floor" = a reply is being written, OR speech is owed by
+  Deepgram, OR audio has been sent and the page has not reported it
+  finished. Speech starting in any of these moments is a barge-in.
+- Trigger: our own VAD's SpeechStarted. While the agent has the floor the
+  detector needs 250 ms of speech instead of 150 ms (fewer stops for
+  "mm", coughs and echo blips; costs 100 ms).
+- Stop everything at once: page empties its queue (`audio_stop`),
+  Deepgram `Clear` (leftover audio already dropped, D-010), LLM reply
+  cancelled.
+- History keeps only what was heard: the page reports ms played; the
+  server maps that onto the spoken chunks (exact audio length once a chunk
+  is complete, else ~18 characters/s from the D-010 probe), cut at a word
+  boundary, ending with "...". Nothing heard: the reply is dropped.
+- The greeting can be interrupted like any reply.
+
+**Measured, with a target.** Barge-in reaction = caller speech onset to
+the page confirming silence; target p95 < 300 ms (250 ms to be sure plus
+a few ms). Logged as `barge_in_speech` / `agent_stopped`, reported apart
+from turn latency. Each barge-in also logs how similar the interrupting
+turn's words are to what the agent was saying (a number only, never the
+words): high similarity = the agent heard its own voice (echo).
+
+**Rejected.** Waiting for Deepgram words before stopping (300+ ms slower;
+kept as the upgrade if echo causes false stops); stopping only the page
+(Deepgram and the LLM keep working and billing); keeping the full reply in
+history (the model would think the caller heard it).
+
+**Known limit.** A long backchannel ("yeah, okay") stops the agent.
+Telling "go on" from "stop" by meaning is later work.
+
+**D-011 live run 1 (2026-12-14), and a fix.** 3 calls (headphones, headphones, speakers).
+- Barge-in itself worked: 5 interruptions, caller speech -> agent silent p50 264 / p95 265 ms (target < 300: PASS). No false stop seen.
+- But calls 1 and 3 went silent: the model returned **empty replies** (1 token) on 5 turns.
+- Cause: history stored cut-off replies as fragments ("Sure...", "..."). Groq A/B on a call-3-shaped history, 10 tries each, "bad" = empty or under 3 words:
+  dots (as shipped) 8/10 bad; heard text + note 6/10; full text 0/10;
+  **full text + a system note of what was heard 0/10**; nothing heard + note 0/10.
+  The model imitates its own past messages: show it fragments and it writes fragments.
+- Fix: history keeps the full reply with a `heard` field; `bargein.for_model` adds the note
+  when building the request. A reply cancelled mid-writing keeps only whole sentences already
+  sent to speech. Belt and braces: an empty model reply now speaks FALLBACK_REPLY instead of silence.
+- Interview point: the trimming idea was right (the model must know what the caller heard);
+  storing it *as the assistant's own words* was wrong. Found only by a live test.
+
+**D-011 live run 2 (2026-12-14), after the fix.** 3 calls (headphones interrupting, speakers silent, speakers interrupting).
+- No empty replies (0, was 5). No false stops in the silent speakers call. Stop time p50 264 / p95 264 ms over 7 barge-ins: PASS.
+- Call 3's recording was re-transcribed offline (Deepgram pre-recorded, ~0.4 cents) and matched to turn lengths. Every real interruption was transcribed in full. What went wrong instead:
+  1. **Wordless interruption -> silence.** A short "Hi." over the greeting came back as empty text; an empty turn gets no reply, so the agent stopped and said nothing. **Fixed:** an interrupting turn with no words speaks GO_AHEAD ("Sorry, go ahead."), kept out of latency stats (fixed line, not a model reply). An empty turn while the agent is silent is still ignored.
+  2. **Echo on speakers.** "To help." (echo_score 0.50) was very likely the agent's own voice: one false stop on speakers, none with headphones. **Watch item:** one case is not enough to tune on. Options for later: resume the cut reply when the interrupting turn is short and mostly the agent's words; or a stricter bar when not on headphones. Headphones are the supported setup for now.
+  3. **Pause splits a sentence.** "Can I have on Thursday ... and 10PM?" had a 0.73 s pause, longer than the 500 ms silence wait, so it became two turns and the second half counted as a barge-in (which helpfully cut the half-answer). **Watch item for step 8 tuning** (silence wait vs latency trade-off).
+  4. **STT mishears** ("Sharia", "Can I have on Thursday"): not barge-in. Revisit with Nova-3 keyterms once booking has names and dates.
+- Turn latency p95 1350 ms (FAIL vs 1200): the known step-6 gap; speculative start is the planned fix.

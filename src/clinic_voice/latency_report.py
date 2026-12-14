@@ -14,9 +14,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from clinic_voice.latency import Event
+from clinic_voice.latency import TURN_STAGES, Event
 
 TARGET_P95_MS = 1200.0
+BARGE_IN_TARGET_P95_MS = 300.0
 
 TurnKey = tuple[str, int]  # (session, turn)
 
@@ -79,11 +80,12 @@ def report(log: LoadedLog) -> str:
     started = [ev for ev in log.turns.values() if Event.SPEECH_END in ev]
     if not started:
         lines.append("no turns with speech_end to report")
+        lines.extend(barge_in_lines(log))
         return "\n".join(lines)
 
     lines.append("")
     lines.append(f"{'ms after speech_end':<22}{'n':>5}{'p50':>8}{'p95':>8}{'max':>8}")
-    for event in list(Event)[1:]:  # skip SPEECH_END itself (always 0)
+    for event in TURN_STAGES[1:]:  # skip SPEECH_END itself (always 0)
         ms = [(ev[event] - ev[Event.SPEECH_END]) * 1000 for ev in started if event in ev]
         if not ms:
             lines.append(f"{event.value:<22}{0:>5}{'-':>8}{'-':>8}{'-':>8}")
@@ -96,12 +98,30 @@ def report(log: LoadedLog) -> str:
     lines.append("")
     if not complete:
         lines.append("turn latency: no complete turns yet (needs playback_started)")
-        return "\n".join(lines)
-    turn_ms = [(ev[Event.PLAYBACK_STARTED] - ev[Event.SPEECH_END]) * 1000 for ev in complete.values()]
-    p95 = percentile(turn_ms, 95)
-    verdict = "PASS" if p95 < TARGET_P95_MS else "FAIL"
-    lines.append(f"turn latency p95 = {p95:.0f} ms, target < {TARGET_P95_MS:.0f} ms: {verdict}")
+    else:
+        turn_ms = [(ev[Event.PLAYBACK_STARTED] - ev[Event.SPEECH_END]) * 1000 for ev in complete.values()]
+        p95 = percentile(turn_ms, 95)
+        verdict = "PASS" if p95 < TARGET_P95_MS else "FAIL"
+        lines.append(f"turn latency p95 = {p95:.0f} ms, target < {TARGET_P95_MS:.0f} ms: {verdict}")
+    lines.extend(barge_in_lines(log))
     return "\n".join(lines)
+
+
+def barge_in_lines(log: LoadedLog) -> list[str]:
+    """Caller starts talking over the agent -> agent silent (D-011)."""
+    ms = [
+        (ev[Event.AGENT_STOPPED] - ev[Event.BARGE_IN_SPEECH]) * 1000
+        for ev in log.turns.values()
+        if Event.BARGE_IN_SPEECH in ev and Event.AGENT_STOPPED in ev
+    ]
+    if not ms:
+        return []
+    p95 = percentile(ms, 95)
+    verdict = "PASS" if p95 < BARGE_IN_TARGET_P95_MS else "FAIL"
+    return [
+        f"barge-in: n={len(ms)} p50={percentile(ms, 50):.0f} ms, p95 = {p95:.0f} ms, "
+        f"target < {BARGE_IN_TARGET_P95_MS:.0f} ms: {verdict}",
+    ]
 
 
 def main(argv: list[str]) -> int:

@@ -10,7 +10,8 @@
 // Messages in:  {turn, samples: ArrayBuffer of int16}   queue audio
 //               {cmd: "stop"}                           drop everything now
 // Messages out: {event: "started", turn}                first sample played
-//               {event: "drained"}                      nothing left to play
+//               {event: "drained", turn}                nothing left to play
+//               {event: "stopped", turn, played_ms}     after a stop: what was heard (D-011)
 
 const START_MS = 60;
 const START_WAIT_MS = 100; // a clip shorter than START_MS still starts after this
@@ -24,6 +25,8 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.state = "idle";  // idle -> buffering -> playing -> idle
     this.waited = 0;      // samples of time spent buffering
     this.dry = 0;         // samples of time with nothing to play
+    this.turn = null;     // turn being played (or about to be)
+    this.played = 0;      // samples of this.turn actually played
     this.port.onmessage = (e) => this.onMessage(e.data);
   }
 
@@ -31,11 +34,12 @@ class PlaybackProcessor extends AudioWorkletProcessor {
 
   onMessage(msg) {
     if (msg.cmd === "stop") {
-      const wasPlaying = this.state === "playing";
+      // Barge-in: report what was actually heard, then go silent at once.
+      const turn = this.turn ?? (this.queue.length ? this.queue[0].turn : null);
+      this.port.postMessage({ event: "stopped", turn, played_ms: Math.round(this.ms(this.played)) });
       this.queue = [];
       this.queued = 0;
       this.state = "idle";
-      if (wasPlaying) this.port.postMessage({ event: "drained" });
       return;
     }
     const samples = new Int16Array(msg.samples);
@@ -56,16 +60,25 @@ class PlaybackProcessor extends AudioWorkletProcessor {
       if (this.ms(this.queued) < START_MS && this.ms(this.waited) < START_WAIT_MS) return true;
       this.state = "playing";
       this.dry = 0;
-      this.port.postMessage({ event: "started", turn: this.queue[0].turn });
+      if (this.queue[0].turn !== this.turn) {
+        this.turn = this.queue[0].turn;
+        this.played = 0;
+      }
+      this.port.postMessage({ event: "started", turn: this.turn });
     }
     if (this.state !== "playing") return true;
 
     let i = 0;
     while (i < out.length && this.queue.length) {
       const head = this.queue[0];
+      if (head.turn !== this.turn) {   // next turn's audio follows straight on
+        this.turn = head.turn;
+        this.played = 0;
+      }
       const n = Math.min(out.length - i, head.samples.length - head.offset);
       for (let k = 0; k < n; k++) out[i + k] = head.samples[head.offset + k] / 0x8000;
       i += n;
+      this.played += n;
       head.offset += n;
       this.queued -= n;
       if (head.offset === head.samples.length) this.queue.shift();
@@ -74,7 +87,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
       this.dry += out.length - i;
       if (this.ms(this.dry) >= DRAIN_MS) {
         this.state = "idle";
-        this.port.postMessage({ event: "drained" });
+        this.port.postMessage({ event: "drained", turn: this.turn });
       }
     } else {
       this.dry = 0;

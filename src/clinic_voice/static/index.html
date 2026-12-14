@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>clinic-voice: spoken replies</title>
+  <title>clinic-voice: barge-in</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem; }
     button { font-size: 1rem; padding: .5rem 1.25rem; margin-right: .5rem; }
@@ -19,10 +19,10 @@
   </style>
 </head>
 <body>
-  <h1>Step 6: spoken replies</h1>
+  <h1>Step 7: barge-in</h1>
   <p>Press Start and talk. The server decides when you've finished each turn
      (after about half a second of silence), lists it below, and the agent
-     answers out loud. Headphones avoid the agent hearing itself.</p>
+     answers out loud. Talk over it and it stops to listen.</p>
   <button id="start">Start</button>
   <button id="stop" disabled>Stop</button>
   <div id="status">idle</div>
@@ -83,8 +83,12 @@ startBtn.onclick = async () => {
         ws.send(JSON.stringify({ type: "playback_started", turn: e.data.turn }));
         vadEl.textContent = "agent speaking";
       } else if (e.data.event === "drained") {
-        ws.send(JSON.stringify({ type: "playback_ended" }));
+        ws.send(JSON.stringify({ type: "playback_ended", turn: e.data.turn }));
         vadEl.textContent = "listening";
+      } else if (e.data.event === "stopped") {
+        // Interrupted: tell the server how much of the reply was heard.
+        ws.send(JSON.stringify({ type: "playback_stopped", turn: e.data.turn, played_ms: e.data.played_ms }));
+        vadEl.textContent = "agent stopped, listening";
       }
     };
 

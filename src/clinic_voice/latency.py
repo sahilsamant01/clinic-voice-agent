@@ -32,6 +32,13 @@ class Event(StrEnum):
     TTS_FIRST_BYTE = "tts_first_byte"
     AUDIO_SENT = "audio_sent"
     PLAYBACK_STARTED = "playback_started"
+    # Barge-in (D-011), keyed by the INTERRUPTING turn. Not turn-latency
+    # stages: the report shows them in their own section.
+    BARGE_IN_SPEECH = "barge_in_speech"  # caller's interrupting speech began
+    AGENT_STOPPED = "agent_stopped"      # page confirmed the agent is silent
+
+
+TURN_STAGES = list(Event)[: list(Event).index(Event.PLAYBACK_STARTED) + 1]
 
 
 class LatencyLog:
