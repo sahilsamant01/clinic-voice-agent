@@ -1,15 +1,17 @@
 # HANDOVER
 
 Read this first, with BUILD_PROMPT.md and CONSTRAINTS.md. Updated 2026-12-14
-(week 2, latency and voice-quality work done; booking not started).
+(booking: B1 calendar committed; B2 built but NOT committed and not yet measured).
 
 ## Where it stands
 A browser voice loop built by hand, no managed voice platform. The caller
 speaks; the speech is transcribed live; a turn is detected; the LLM writes a
 reply (often before the turn is over, on a hidden start); it is spoken
 sentence by sentence; the caller can interrupt. Latency is logged on every
-turn. **No booking logic yet**: the agent only talks about appointments and
-never claims to book.
+turn. **No booking is made yet**: the agent only talks about appointments and
+never claims to book. A calendar exists (B1, D-020) and, uncommitted, each
+reply now carries the booking details as enforced JSON that code checks in
+shadow mode (B2, D-021): nothing the caller hears changes yet.
 
 Pipeline, one call = one WebSocket (`/ws/audio`):
 
@@ -72,15 +74,27 @@ the LLM, TTS first byte ~350 ms after the first sentence.
    Risk: a short real reply made of the agent's own words counts as echo.
 4. Greeting at 1 s wait not yet confirmed on Bluetooth headphones.
 5. A pause longer than 500 ms splits a sentence into two turns.
-6. STT mishears names. The agent forgot to ask for a name after the caller
-   changed topic: booking state must live in code (next).
+6. STT mishears names ("Sam Nguyen" -> "Sam Gooyan", "Priya Shah" -> "Priyasha").
+   The agent forgot to ask for a name after the caller changed topic:
+   booking state must live in code (B3/B4).
+7. Groq free tier for qwen: **100 requests a DAY** (header
+   x-ratelimit-limit-requests). A full scripted run uses ~30. Check
+   x-ratelimit-remaining-requests before a run. On 2026-12-14 the cap ran out
+   and the B2 JSON run was 27/29 rate-limited (numbers meaningless).
+8. JSON replies come from Groq in one piece (no streaming inside a reply).
+   Probe says similar speed for short replies; the B2 run must confirm.
 
 ## Next
-1. Live check of items 3 and 4 above (~2 cents).
-2. Booking: a calendar, availability, read-back of name/day/time, write the
-   booking. A checklist in code tells the model what is still missing.
-   Enforce in code, not the prompt (THREAT T-002). Plan first.
-3. Booking completion rate on a scripted eval set (extend calls.json).
+1. After the Groq daily reset: one full scripted run (`uv run python
+   scripts/run_eval.py`, ~9 cents of Deepgram). Look at: booking details
+   accuracy, replies ok/missing/invalid, turn latency (was p50 ~990 ms before
+   B2), and that the pause-filter fix holds (TTS first byte -> page ~0 ms).
+   If good, commit B2 (+ the D-018 opening-silence fix).
+   The first B2 design (a hidden `<facts>` line) failed: 4/29 replies wrote it.
+2. B3: tell the model what code knows / still needs; drop "can't see calendar".
+3. B4: read-back and the booking write, in code (THREAT T-002).
+4. B5: booking completion rate on the scripted set.
+5. Live checks of items 3 and 4 above (~2 cents).
 
 ## Cost so far
 Deepgram: about $1-2 of the $200 free credit. Groq: free tier.
