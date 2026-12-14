@@ -48,6 +48,7 @@ from clinic_voice.llm import LlmError
 from clinic_voice.prompts import FALLBACK_REPLY, SYSTEM_PROMPT
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
+from clinic_voice.vad import infer_summary
 from clinic_voice.turn import SilenceHeld, SpeechStarted, TurnConfig, TurnDetector, TurnEnded
 
 log = logging.getLogger("clinic_voice")
@@ -229,13 +230,12 @@ class CallSession:
             await asyncio.gather(*pending, return_exceptions=True)
             await self.stt.close()
             self.recorder.close()
-            infer = sorted(self.vad.infer_ms) or [0.0]
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d frames=%s stt=%s "
-                "vad_infer_ms={'p50': %.2f, 'max': %.2f} close=%s",
+                "vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
                 self.early_finalizes, self.replies_cancelled, self.stats.summary(), self.stt.lag_summary(),
-                infer[len(infer) // 2], infer[-1], self.close_reason,
+                infer_summary(self.vad.infer_ms), self.close_reason,
             )
 
         if not self.client_gone:

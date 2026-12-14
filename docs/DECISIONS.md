@@ -443,3 +443,14 @@ cancellation is covered by tests only, not yet seen live.
 VAD inference max 44.6 ms in one window (p50 0.84 ms): second isolated
 spike (see D-008 watch item). Only p50/max are logged, so the "p95 > 5 ms"
 rule cannot be checked yet: log p95 next.
+
+**D-008 watch item, follow-up (2026-12-14).** The call log now reports
+VAD timing as `{n, p50, p95, max, over_5ms}` (nearest-rank, same as the
+latency report), so the "p95 > 5 ms" rule can be checked per call.
+The live call's recording (1772 windows), VAD alone, 3 runs: p50 0.10 ms,
+p95 0.10-0.23 ms, max 0.32-0.67 ms, none over 5 ms. In the live server the
+same audio gave p50 0.84 ms and one 44.6 ms window. The model itself is
+cheap; the live spike is the process being paused while timing a
+synchronous call (OS scheduling, the browser on the same laptop). A worker
+thread would not remove such pauses, so VAD stays on the event loop. The
+rule stands: move it only if a call's p95 exceeds 5 ms.

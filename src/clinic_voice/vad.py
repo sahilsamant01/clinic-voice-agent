@@ -88,3 +88,22 @@ class SileroVad:
             self._windows_done += 1
             out.append((self._windows_done * WINDOW_S, float(prob[0][0])))
         return out
+
+
+SLOW_INFER_MS = 5.0  # D-007/D-008: a p95 above this moves VAD off the event loop
+
+
+def infer_summary(infer_ms: list[float]) -> dict:
+    """Per-call VAD timing: p50/p95 (nearest rank), max, and how many
+    windows were slow. 'slow' separates one spike from a pattern."""
+    from clinic_voice.latency_report import percentile
+
+    if not infer_ms:
+        return {"n": 0}
+    return {
+        "n": len(infer_ms),
+        "p50": round(percentile(infer_ms, 50), 2),
+        "p95": round(percentile(infer_ms, 95), 2),
+        "max": round(max(infer_ms), 2),
+        f"over_{SLOW_INFER_MS:g}ms": sum(ms > SLOW_INFER_MS for ms in infer_ms),
+    }

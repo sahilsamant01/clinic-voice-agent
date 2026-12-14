@@ -64,3 +64,16 @@ def test_swapped_model_refused(tmp_path):
     fake.write_bytes(b"not the model we tested")
     with pytest.raises(ModelFileError, match="hash mismatch"):
         load_model(fake)
+
+
+def test_infer_summary_separates_one_spike_from_a_pattern():
+    from clinic_voice.vad import infer_summary
+
+    one_spike = [0.6] * 99 + [44.6]          # like the 2026-12-14 live call
+    assert infer_summary(one_spike) == {"n": 100, "p50": 0.6, "p95": 0.6, "max": 44.6, "over_5ms": 1}
+
+    pattern = [0.6] * 90 + [7.0] * 10        # 10% slow: the p95 must show it
+    s = infer_summary(pattern)
+    assert s["p95"] == 7.0 and s["over_5ms"] == 10
+
+    assert infer_summary([]) == {"n": 0}
