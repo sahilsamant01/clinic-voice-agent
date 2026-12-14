@@ -45,6 +45,14 @@ class Settings(BaseSettings):
     early_finalize_ms: int = Field(default=200, ge=0)
     # After a turn ends: how long to wait for Deepgram's final text.
     finalize_timeout_ms: int = Field(default=1000, gt=0)
+    # LLM replies (D-009). Fallback model: openai/gpt-oss-20b with "low".
+    groq_url: str = "https://api.groq.com/openai/v1/chat/completions"
+    groq_model: str = "qwen/qwen3.8-27b"
+    groq_reasoning_effort: str | None = "none"
+    llm_max_tokens: int = Field(default=120, gt=0)
+    llm_temperature: float = Field(default=0.3, ge=0, le=2)
+    llm_timeout_s: float = Field(default=3.0, gt=0)
+    llm_history_turns: int = Field(default=10, gt=0)
 
 
 @lru_cache

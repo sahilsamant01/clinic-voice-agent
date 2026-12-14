@@ -11,6 +11,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from clinic_voice.app import app
 from clinic_voice.config import get_settings
+from clinic_voice.llm import LlmError
 from clinic_voice.recorder import FrameStats
 from clinic_voice.stt import SttError, Transcript
 
@@ -136,8 +137,51 @@ def vad():
     app.state.vad_factory = real
 
 
+class FakeLlm:
+    """Stands in for GroqChat. Yields `pieces`, optionally slowly, or fails."""
+
+    model = "fake-model"
+
+    def __init__(self, pieces=("Sure, ", "what time?"), error=None, delay_s=0.0):
+        self.pieces = list(pieces)
+        self.error = error
+        self.delay_s = delay_s
+        self.calls: list[list[dict]] = []   # the messages of each request
+        self.cancelled = 0
+        self.last_usage = {"prompt_tokens": 50, "completion_tokens": 4}
+        self.remaining_tokens = "7900"
+
+    async def stream(self, messages):
+        self.calls.append(messages)
+        try:
+            for piece in self.pieces:
+                if self.delay_s:
+                    await asyncio.sleep(self.delay_s)
+                yield piece
+            if self.error:
+                raise LlmError(self.error)
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+
+
 @pytest.fixture
-def client(tmp_path, monkeypatch, stt, vad, request):
+def llm():
+    holder = {"kwargs": {}, "made": []}
+
+    def factory(settings):
+        fake = FakeLlm(**holder["kwargs"])
+        holder["made"].append(fake)
+        return fake
+
+    real = app.state.llm_factory
+    app.state.llm_factory = factory  # never real Groq in these tests
+    yield holder
+    app.state.llm_factory = real
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch, stt, vad, llm, request):
     # The quiz's lru_cache problem, for real: get_settings() remembers the
     # first Settings it builds. Clear it so this test's env is used, and
     # clear again after so the next test doesn't inherit our tmp folder.
@@ -343,6 +387,16 @@ def stream_frames(ws, n):
         ws.send_bytes(tone_frame(i))
 
 
+def receive_until(ws, done, limit=40):
+    """Read messages until done(msg) is true; return all of them, in order."""
+    msgs = []
+    for _ in range(limit):
+        msgs.append(ws.receive_json())
+        if done(msgs[-1]):
+            return msgs
+    raise AssertionError(f"gave up after {limit} messages: {msgs}")
+
+
 @pytest.mark.settings(early_finalize_ms=0)  # the D-007 path: ask only at turn end
 def test_turn_detected_finalized_and_logged(client, stt, vad, tmp_path):
     vad["probs"] = SPEECH_THEN_QUIET
@@ -357,6 +411,7 @@ def test_turn_detected_finalized_and_logged(client, stt, vad, tmp_path):
         stopped = ws.receive_json()
         final_shown = ws.receive_json()   # the transcript itself, for the live view
         turn = ws.receive_json()
+        receive_until(ws, lambda m: m["type"] == "reply_done")
         ws.send_text(STOP)
 
     assert speaking == {"type": "vad", "speaking": True, "turn": 1}
@@ -367,8 +422,9 @@ def test_turn_detected_finalized_and_logged(client, stt, vad, tmp_path):
 
     rows = read_latency(tmp_path)
     events = [r["event"] for r in rows]
-    assert events == ["speech_end", "turn_end", "stt_final"]
+    assert events == ["speech_end", "turn_end", "stt_final", "llm_first_token"]
     t = {r["event"]: r["t"] for r in rows}
+    assert t["stt_final"] <= t["llm_first_token"]
     # speech_end is when the last speech audio ARRIVED, not when we decided.
     # The 0.3 s real-time gap must show up between them.
     assert t["turn_end"] - t["speech_end"] >= 0.25
@@ -385,11 +441,12 @@ def test_turn_completes_on_timeout_with_best_text(client, stt, vad, tmp_path):
     with connect(client) as ws:
         ws.send_text(START)
         stream_frames(ws, len(SPEECH_THEN_QUIET))
-        msgs = [ws.receive_json() for _ in range(4)]
+        msgs = receive_until(ws, lambda m: m["type"] == "reply_done")
         ws.send_text(STOP)
     turn = next(m for m in msgs if m["type"] == "turn")
     assert turn == {"type": "turn", "turn": 1, "text": "book me"}  # fell back to interim
-    assert [r["event"] for r in read_latency(tmp_path)] == ["speech_end", "turn_end", "stt_final"]
+    assert [r["event"] for r in read_latency(tmp_path)] == [
+        "speech_end", "turn_end", "stt_final", "llm_first_token"]
 
 
 def test_blip_is_not_a_turn(client, stt, vad, tmp_path):
@@ -410,7 +467,7 @@ def test_two_turns_get_two_numbers(client, stt, vad, tmp_path):
     with connect(client) as ws:
         ws.send_text(START)
         stream_frames(ws, len(vad["probs"]))
-        msgs = [ws.receive_json() for _ in range(8)]
+        msgs = receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 2)
         ws.send_text(STOP)
     assert [m["turn"] for m in msgs if m["type"] == "turn"] == [1, 2]
     assert [r["turn"] for r in read_latency(tmp_path) if r["event"] == "speech_end"] == [1, 2]
@@ -451,3 +508,103 @@ def test_early_finalize_with_no_answer_falls_back(client, stt, vad, tmp_path):
     assert stt.made[0].finalize_calls == 2  # early one, then the D-007 one at turn end
     turn = next(m for m in msgs if m["type"] == "turn")
     assert turn["text"] == "book me"         # timeout path, best available text
+
+
+# --- D-009: LLM replies ---
+
+from clinic_voice.prompts import FALLBACK_REPLY, SYSTEM_PROMPT  # noqa: E402
+
+
+def one_turn(client, stt, vad, text="Book me for Thursday.", done="reply_done"):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": text}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        msgs = receive_until(ws, lambda m: m["type"] == done)
+        ws.send_text(STOP)
+    return msgs
+
+
+def test_reply_streams_to_page_after_turn(client, stt, vad, llm, tmp_path):
+    msgs = one_turn(client, stt, vad)
+    kinds = [m["type"] for m in msgs]
+    assert kinds.index("turn") < kinds.index("reply_delta")  # reply comes after the turn
+    deltas = [m["text"] for m in msgs if m["type"] == "reply_delta"]
+    assert deltas == ["Sure, ", "what time?"]
+    assert msgs[-1] == {"type": "reply_done", "turn": 1, "text": "Sure, what time?"}
+
+    [request] = llm["made"][0].calls
+    assert request == [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": "Book me for Thursday."},
+    ]
+    t = {r["event"]: r["t"] for r in read_latency(tmp_path)}
+    assert t["stt_final"] <= t["llm_first_token"]
+
+
+def test_second_turn_sees_conversation_so_far(client, stt, vad, llm):
+    vad["probs"] = SPEECH_THEN_QUIET * 2  # FakeVad reads by frame number: script both turns
+    stt.kwargs = {"final_on_finalize": "yes"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        receive_until(ws, lambda m: m["type"] == "reply_done")  # reply 1 finished first
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        receive_until(ws, lambda m: m["type"] == "reply_done")
+        ws.send_text(STOP)
+    second = llm["made"][0].calls[1]
+    assert [m["role"] for m in second] == ["system", "user", "assistant", "user"]
+    assert second[2]["content"] == "Sure, what time?"
+
+
+@pytest.mark.settings(llm_history_turns=1)
+def test_history_is_capped_and_starts_with_caller(client, stt, vad, llm):
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "yes"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        for _ in range(2):
+            stream_frames(ws, len(SPEECH_THEN_QUIET))
+            receive_until(ws, lambda m: m["type"] == "reply_done")
+        ws.send_text(STOP)
+    second = llm["made"][0].calls[1]
+    assert [m["role"] for m in second] == ["system", "user"]  # only the newest turn
+
+
+def test_reply_failure_sends_fixed_apology(client, stt, vad, llm, tmp_path):
+    llm["kwargs"] = {"pieces": [], "error": "groq HTTP 429, retry after 7s"}
+    msgs = one_turn(client, stt, vad, done="reply_error")
+    assert msgs[-1] == {"type": "reply_error", "turn": 1, "text": FALLBACK_REPLY}
+    assert "llm_first_token" not in [r["event"] for r in read_latency(tmp_path)]
+
+
+def test_turn_with_no_words_gets_no_reply(client, stt, vad, llm):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ""}  # noise: a turn, but no words
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        receive_until(ws, lambda m: m["type"] == "turn")
+        ws.send_text(STOP)
+        rest = []
+        with pytest.raises(WebSocketDisconnect):
+            while True:
+                rest.append(ws.receive_json())
+    assert llm["made"][0].calls == []
+    assert not [m for m in rest if m["type"].startswith("reply")]
+
+
+def test_new_turn_cancels_reply_still_streaming(client, stt, vad, llm):
+    llm["kwargs"] = {"delay_s": 0.3}  # slow reply: turn 2 ends while it streams
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "yes"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(vad["probs"]))
+        msgs = receive_until(ws, lambda m: m["type"] == "reply_done")
+        ws.send_text(STOP)
+    fake = llm["made"][0]
+    assert fake.cancelled == 1
+    assert msgs[-1]["turn"] == 2  # the only finished reply is for the newest turn
+    assert not [m for m in msgs if m["type"] == "reply_done" and m["turn"] == 1]

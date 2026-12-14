@@ -8,16 +8,19 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, WebSocket
 from fastapi.staticfiles import StaticFiles
 
 from clinic_voice.config import Settings, get_settings
 from clinic_voice.latency import LatencyLog
+from clinic_voice.llm import GroqChat
 from clinic_voice.session import (
     CLOSE_POLICY_VIOLATION,
     CLOSE_UNSUPPORTED_DATA,
     EXPECTED_SAMPLE_RATE,
     CallSession,
+    LlmClient,
     SttClient,
     is_valid_start,
 )
@@ -38,6 +41,19 @@ def deepgram_factory(settings: Settings) -> SttClient:
     )
 
 
+def groq_factory(settings: Settings) -> LlmClient:
+    return GroqChat(
+        app.state.http,
+        settings.groq_api_key,
+        settings.groq_model,
+        url=settings.groq_url,
+        max_tokens=settings.llm_max_tokens,
+        temperature=settings.llm_temperature,
+        reasoning_effort=settings.groq_reasoning_effort,
+        timeout_s=settings.llm_timeout_s,
+    )
+
+
 def silero_factory() -> SileroVad:
     # New per-call state on the one model session loaded at startup.
     return SileroVad(app.state.vad_model)
@@ -52,7 +68,10 @@ async def lifespan(app: FastAPI):
     # Same fail-fast rule for the model: missing or swapped file = no start.
     app.state.vad_model = load_model(settings.vad_model_path)
     app.state.latency_log = LatencyLog(settings.latency_log_path)
+    # One HTTP client for the process: LLM requests reuse its connections.
+    app.state.http = httpx.AsyncClient()
     yield
+    await app.state.http.aclose()
     app.state.latency_log.close()
 
 
@@ -61,6 +80,7 @@ app = FastAPI(title="clinic-voice", lifespan=lifespan)
 # fake so they never spend Deepgram credit.
 app.state.stt_factory = deepgram_factory
 app.state.vad_factory = silero_factory
+app.state.llm_factory = groq_factory
 
 
 @app.get("/health")
@@ -99,6 +119,7 @@ async def audio_ws(ws: WebSocket) -> None:
         settings,
         stt=app.state.stt_factory(settings),
         vad=app.state.vad_factory(),
+        llm=app.state.llm_factory(settings),
         latency=app.state.latency_log,
     ).run()
 

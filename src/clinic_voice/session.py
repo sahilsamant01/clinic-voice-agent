@@ -24,6 +24,8 @@ A turn, start to finish:
      otherwise: Finalize again, start a timeout
   4. a final transcript covering speech_end     -> log stt_final;
      arrives (or the timeout fires)                send the turn's text to the page
+  5. the turn has words                         -> stream an LLM reply to the page;
+                                                   log llm_first_token (D-009)
 """
 
 import asyncio
@@ -42,6 +44,8 @@ from starlette.websockets import WebSocketDisconnect
 
 from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
+from clinic_voice.llm import LlmError
+from clinic_voice.prompts import FALLBACK_REPLY, SYSTEM_PROMPT
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
 from clinic_voice.turn import SilenceHeld, SpeechStarted, TurnConfig, TurnDetector, TurnEnded
@@ -80,6 +84,16 @@ class SttClient(Protocol):
     def results(self) -> AsyncIterator[Transcript]: ...
     async def close(self) -> None: ...
     def lag_summary(self) -> dict[str, float]: ...
+
+
+class LlmClient(Protocol):
+    """What a session needs from the LLM. GroqChat fits; so does the test fake."""
+
+    model: str
+    last_usage: dict | None
+    remaining_tokens: str | None
+
+    def stream(self, messages: list[dict]) -> AsyncIterator[str]: ...
 
 
 class Vad(Protocol):
@@ -128,12 +142,14 @@ class CallSession:
         settings: Settings,
         stt: SttClient,
         vad: Vad,
+        llm: LlmClient,
         latency: LatencyLog,
     ) -> None:
         self.ws = ws
         self.settings = settings
         self.stt = stt
         self.vad = vad
+        self.llm = llm
         self.latency = latency
         self.call_id = uuid.uuid4().hex[:8]
         self.client_gone = False
@@ -155,6 +171,10 @@ class CallSession:
         self.finals_cover_s = 0.0  # audio time the final text reaches so far
         self.early_finalizes = 0
         self.waiting: WaitingTurn | None = None
+        # Conversation for the LLM: alternating user / assistant messages.
+        self.history: list[dict] = []
+        self.reply_task: asyncio.Task | None = None
+        self.replies_cancelled = 0
         # Timeline: for each frame, (audio seconds received so far, server
         # clock when it arrived). Converts the detector's audio time into
         # the clock the latency log uses.
@@ -202,6 +222,8 @@ class CallSession:
             pending = [audio, transcripts]
             if self.waiting and self.waiting.timeout:
                 pending.append(self.waiting.timeout)
+            if self.reply_task:
+                pending.append(self.reply_task)
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
@@ -209,10 +231,10 @@ class CallSession:
             self.recorder.close()
             infer = sorted(self.vad.infer_ms) or [0.0]
             log.info(
-                "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d frames=%s stt=%s "
+                "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d frames=%s stt=%s "
                 "vad_infer_ms={'p50': %.2f, 'max': %.2f} close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.stats.summary(), self.stt.lag_summary(),
+                self.early_finalizes, self.replies_cancelled, self.stats.summary(), self.stt.lag_summary(),
                 infer[len(infer) // 2], infer[-1], self.close_reason,
             )
 
@@ -309,6 +331,52 @@ class CallSession:
         # dates of birth and symptoms. Logs are not the place for that.
         log.info("turn %d complete via %s, %d chars", turn.number, reason, len(text))
         await self._send({"type": "turn", "turn": turn.number, "text": text})
+        if text.strip():
+            self._start_reply(turn.number, text)
+
+    # --- replies (D-009) --------------------------------------------------
+
+    def _start_reply(self, number: int, text: str) -> None:
+        if self.reply_task and not self.reply_task.done():
+            # One reply at a time: the caller has moved on, so the old
+            # answer is stale. (Interrupting a reply being SPOKEN is step 7.)
+            self.reply_task.cancel()
+            self.replies_cancelled += 1
+            log.info("turn %d: previous reply cancelled by a new turn", number)
+        self.history.append({"role": "user", "content": text})
+        self.reply_task = asyncio.create_task(self._reply(number))
+
+    async def _reply(self, number: int) -> None:
+        # Last N caller turns and the replies between them; always starts
+        # with a caller message (2N-1 entries, since history ends on the caller).
+        recent = self.history[-(2 * self.settings.llm_history_turns - 1):]
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}, *recent]
+        parts: list[str] = []
+        try:
+            async for piece in self.llm.stream(messages):
+                if not parts:
+                    self.latency.mark(self.call_id, number, Event.LLM_FIRST_TOKEN)
+                parts.append(piece)
+                await self._send({"type": "reply_delta", "turn": number, "text": piece})
+        except LlmError as e:
+            log.error("turn %d: reply failed: %s", number, e)
+            self.history.append({"role": "assistant", "content": FALLBACK_REPLY})
+            await self._send({"type": "reply_error", "turn": number, "text": FALLBACK_REPLY})
+            return
+        except asyncio.CancelledError:
+            if parts:  # keep what was produced so the model knows what it began to say
+                self.history.append({"role": "assistant", "content": "".join(parts).strip()})
+            raise
+
+        reply = "".join(parts).strip()
+        self.history.append({"role": "assistant", "content": reply})
+        usage = self.llm.last_usage or {}
+        log.info(
+            "turn %d reply %d chars, tokens in=%s out=%s, tpm_remaining=%s",
+            number, len(reply), usage.get("prompt_tokens"), usage.get("completion_tokens"),
+            self.llm.remaining_tokens,
+        )
+        await self._send({"type": "reply_done", "turn": number, "text": reply})
 
     def _covered(self, speech_end_s: float) -> bool:
         return self.finals_cover_s >= speech_end_s - COVER_TOLERANCE_S

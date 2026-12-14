@@ -1,0 +1,101 @@
+"""Streaming chat replies from Groq (OpenAI-compatible API), over httpx.
+
+The protocol: POST the conversation with "stream": true. Groq answers with
+Server-Sent Events, one line per piece:
+
+    data: {"choices":[{"delta":{"role":"assistant"}}]}       <- no text yet
+    data: {"choices":[{"delta":{"content":"Sure, "}}]}       <- answer text
+    data: {"choices":[{"delta":{"content":"what time?"}}]}
+    data: {"choices":[{"delta":{}}], "x_groq":{"usage":{...}}} <- token counts
+    data: [DONE]
+
+We yield only answer text. Reasoning ("thinking") pieces, if a model sends
+any, are skipped: they are never spoken.
+"""
+
+import json
+from collections.abc import AsyncIterator
+
+import httpx
+from pydantic import SecretStr
+
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+
+class LlmError(Exception):
+    """The reply failed: refused, rate limited, timed out or broke mid-stream."""
+
+
+class GroqChat:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        api_key: SecretStr,
+        model: str,
+        *,
+        url: str = GROQ_URL,
+        max_tokens: int = 120,
+        temperature: float = 0.3,
+        reasoning_effort: str | None = "none",
+        timeout_s: float = 3.0,
+    ) -> None:
+        # The client is shared by every call in the process so requests
+        # reuse one TLS connection instead of a new handshake each turn.
+        self._client = client
+        self._api_key = api_key
+        self._url = url
+        self.model = model
+        self._max_tokens = max_tokens
+        self._temperature = temperature
+        self._reasoning_effort = reasoning_effort
+        # read timeout = longest silence allowed between bytes, so it covers
+        # both "no first token" and "stalled mid-reply".
+        self._timeout = httpx.Timeout(timeout_s)
+        self.last_usage: dict | None = None
+        self.remaining_tokens: str | None = None  # tokens/min left (rate limit)
+
+    async def stream(self, messages: list[dict]) -> AsyncIterator[str]:
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+            "max_completion_tokens": self._max_tokens,
+            "temperature": self._temperature,
+        }
+        if self._reasoning_effort:
+            body["reasoning_effort"] = self._reasoning_effort
+        headers = {"Authorization": f"Bearer {self._api_key.get_secret_value()}"}
+        self.last_usage = None
+
+        try:
+            async with self._client.stream(
+                "POST", self._url, json=body, headers=headers, timeout=self._timeout
+            ) as response:
+                self.remaining_tokens = response.headers.get("x-ratelimit-remaining-tokens")
+                if response.status_code != 200:
+                    retry = response.headers.get("retry-after")
+                    raise LlmError(
+                        f"groq HTTP {response.status_code}" + (f", retry after {retry}s" if retry else "")
+                    )
+                async for line in response.aiter_lines():
+                    if not line.startswith("data: "):
+                        continue  # blank keep-alive lines between events
+                    payload = line[len("data: "):]
+                    if payload == "[DONE]":
+                        return
+                    chunk = json.loads(payload)
+                    if "error" in chunk:
+                        raise LlmError(f"groq error mid-stream: {chunk['error'].get('type', '?')}")
+                    usage = chunk.get("x_groq", {}).get("usage") or chunk.get("usage")
+                    if usage:
+                        self.last_usage = usage
+                    for choice in chunk.get("choices", []):
+                        text = choice.get("delta", {}).get("content")
+                        if text:
+                            yield text
+        except httpx.TimeoutException as e:
+            raise LlmError(f"groq timeout ({type(e).__name__})") from None
+        except httpx.HTTPError as e:
+            raise LlmError(f"groq unreachable ({type(e).__name__})") from None
+        except json.JSONDecodeError:
+            raise LlmError("groq sent malformed data") from None

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>clinic-voice: turn detection</title>
+  <title>clinic-voice: text replies</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem; }
     button { font-size: 1rem; padding: .5rem 1.25rem; margin-right: .5rem; }
@@ -12,13 +12,17 @@
     #vad { margin-top: 1rem; font-weight: 600; }
     #vad.speaking { color: #0a7d32; }
     #turns { margin-top: 1.5rem; padding-left: 1.25rem; }
-    #turns li { margin-bottom: .4rem; }
+    #turns li { margin-bottom: .6rem; }
+    .reply { display: block; color: #1a5e9a; margin-top: .15rem; }
+    .reply::before { content: "Agent: "; font-weight: 600; }
+    .reply.failed { color: #9a3b1a; }
   </style>
 </head>
 <body>
-  <h1>Step 4: turn detection</h1>
+  <h1>Step 5: text replies</h1>
   <p>Press Start and talk. The server decides when you've finished each turn
-     (after about half a second of silence) and lists it below.</p>
+     (after about half a second of silence), lists it below, and the agent
+     answers in text. No voice yet: that is step 6.</p>
   <button id="start">Start</button>
   <button id="stop" disabled>Stop</button>
   <div id="status">idle</div>
@@ -41,6 +45,19 @@ const turnsEl = document.getElementById("turns");
 let ctx, stream, ws, framesSent = 0;
 
 function setStatus(text) { statusEl.textContent = text; }
+
+// The reply line under turn n, created on its first piece.
+function replyEl(n) {
+  const li = turnsEl.querySelector(`li[data-turn="${Number(n)}"]`);
+  if (!li) return null;
+  let reply = li.querySelector(".reply");
+  if (!reply) {
+    reply = document.createElement("span");
+    reply.className = "reply";
+    li.appendChild(reply);
+  }
+  return reply;
+}
 
 startBtn.onclick = async () => {
   startBtn.disabled = true;
@@ -81,10 +98,20 @@ startBtn.onclick = async () => {
         vadEl.className = msg.speaking ? "speaking" : "";
       } else if (msg.type === "turn") {
         const li = document.createElement("li");
-        li.textContent = msg.text || "(no words heard)";  // textContent: untrusted text
+        li.dataset.turn = msg.turn;
+        const said = document.createElement("span");
+        said.textContent = msg.text || "(no words heard)";  // textContent: untrusted text
+        li.appendChild(said);
         turnsEl.appendChild(li);
         finalsEl.textContent = interimEl.textContent = "";
         vadEl.textContent = "listening";
+      } else if (msg.type === "reply_delta" || msg.type === "reply_error") {
+        // Model output is untrusted too (a caller can steer it): textContent only.
+        const reply = replyEl(msg.turn);
+        if (reply) {
+          if (msg.type === "reply_error") { reply.textContent = msg.text; reply.classList.add("failed"); }
+          else reply.textContent += msg.text;
+        }
       } else if (msg.type === "error") {
         setStatus(`error: ${msg.message}`);
       }

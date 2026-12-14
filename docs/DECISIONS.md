@@ -370,3 +370,76 @@ itself (semantic end-of-turn, see ALTERNATIVES), not STT.
 in the "off" run: above the 5 ms line set in D-007, once. One spike in a
 loaded laptop is not a trend; the session log now shows p50/max per call,
 and a p95 above 5 ms would move VAD to a worker thread.
+
+---
+
+## D-009 Step 5: stream an LLM reply to each turn (2026-12-13)
+
+**Context.** When a turn's text is ready, the agent must answer. Groq's
+model list on 2026-12-13 no longer offered the small Llama models; the
+chat models on this key were gpt-oss-20b, gpt-oss-120b and qwen3.8-27b.
+
+**Measured** (4 requests each, same prompt, time to first answer token):
+gpt-oss-20b (reasoning low) 357 ms median; gpt-oss-120b (low) 395 ms;
+**qwen3.8-27b (reasoning none) 85 ms**. The gpt-oss models spend ~300 ms
+reasoning before the first answer word even at their lowest setting.
+
+**Decision.**
+- Model `qwen/qwen3.8-27b`, `reasoning_effort: none`, temperature 0.3,
+  `max_completion_tokens` 120. gpt-oss-20b is the configured fallback.
+- Own streaming client over `httpx` (OpenAI-compatible SSE). One shared
+  `httpx.AsyncClient` per process so calls reuse the TLS connection.
+  `read` timeout 3 s: no first token (or a stall) within 3 s is a failure.
+- Start the request when the turn's text is complete. Stream pieces to the
+  page; log `llm_first_token`. Per-call history, last 10 turns.
+- One reply at a time: a new completed turn cancels a reply still streaming.
+- On failure (timeout, 429, 5xx): no retry (a retry doubles the wait; a 429
+  asks for whole seconds); send a fixed apology and log the status.
+- Logs record reply length and token counts, never the words.
+
+**Rejected.** gpt-oss models (thinking adds ~300 ms of silence); groq or
+openai SDK (hides the streaming and cancellation we must explain);
+speculative start at SilenceHeld (would save ~85 ms now, at the cost of
+discarded requests against an 8K tokens/minute limit); unbounded history
+(every request grows slower and costlier).
+
+**Limits.** Free tier: 30 requests/min, 1K/day, 8K tokens/min, 200K/day per
+model (Groq docs; exact values on the account limits page). The remaining-
+tokens header is logged per reply. Groq states it does not retain or train
+on API inputs/outputs by default (docs, not a legal review).
+
+**Result: replay of the 5 step-4 recordings (6 turns), full pipeline.**
+
+    ms after speech_end   p50    p95
+    turn_end              521    522
+    stt_final             522    545
+    llm_first_token       660    689
+
+LLM first token came 122-167 ms after the text was ready (85 ms in the
+isolated benchmark; the extra is likely network variance and the bigger
+prompt: ~235 input tokens with the system prompt, vs ~40). All 6 replies
+were on-topic, one question each, 9-29 output tokens, no formatting, none
+claimed a booking. Token use ~250 per reply: the 8K tokens/min limit allows
+roughly 30 replies a minute, fine for one tester, too low for real traffic.
+Groq cost: free tier. Deepgram: ~31 s of audio, about $0.004.
+
+**Seen, not fixed (by design for now):** with no greeting, the agent says
+"Hello, this is the clinic reception" in its first reply even mid-sentence
+("I would like to book" / "for Thursday" split by a long pause). A spoken
+greeting at call start belongs to step 6, when the agent has a voice.
+
+**Live test (2026-12-14, one 57 s call, 8 turns, user's mic).** Tester
+reported replies quick enough and correct: off-topic, injection and
+emergency prompts all handled as the system prompt asks.
+
+    ms after speech_end   p50    p95(=max, n=8)
+    stt_final             577    609
+    llm_first_token       750    993
+
+Input tokens grew 240 -> 467 over 8 turns (history); still far under the
+10-turn cap's limit. replies_cancelled=0: the "interrupt mid-reply" try did
+not actually overlap a reply (replies finish ~0.2 s after they start), so
+cancellation is covered by tests only, not yet seen live.
+VAD inference max 44.6 ms in one window (p50 0.84 ms): second isolated
+spike (see D-008 watch item). Only p50/max are logged, so the "p95 > 5 ms"
+rule cannot be checked yet: log p95 next.
