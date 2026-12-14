@@ -1,0 +1,206 @@
+"""Scripted latency run (D-012): the same callers, the same words, every run.
+
+Usage:
+    uv run python scripts/eval/make_audio.py      # once (free, macOS `say`)
+    uv run python scripts/run_eval.py              # ~5 minutes
+    uv run python scripts/run_eval.py book-simple  # just the named call(s)
+
+Starts its own server on port 8001 with a fresh latency log, plays each
+scripted call into it in real time, and acts as the page's speaker
+(scripts/eval/sim_page.py) so the server sees "started / ended / stopped"
+exactly as from a browser. Prints what the server heard for each line and
+the latency report.
+
+COSTS DEEPGRAM CREDIT: about 9 cents a run (~3 min STT, ~2,100 TTS chars).
+Groq: free tier, ~36 requests spread over the run.
+
+Best-case numbers: `say` is clean speech, and the real page adds ~20 ms of
+playback buffering that this simulated page does not.
+"""
+
+import asyncio
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+import wave
+
+import httpx
+import websockets
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/eval"))
+
+from make_audio import SCRIPT, audio_path  # noqa: E402
+from sim_page import SimPage  # noqa: E402
+
+from clinic_voice.bargein import words  # noqa: E402
+from clinic_voice.latency_report import load, report  # noqa: E402
+
+PORT = 8001
+URL = f"ws://127.0.0.1:{PORT}/ws/audio"
+ORIGIN = "http://localhost:8000"   # an allowed origin, as the real page sends
+FRAME_BYTES = 640                  # 20 ms at 16 kHz, 16-bit
+SILENCE = bytes(FRAME_BYTES)
+WAIT_S = 15.0                      # longest we wait for any one thing
+
+
+def frames_of(path: pathlib.Path) -> list[bytes]:
+    with wave.open(str(path)) as w:
+        assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, 16000), path
+        audio = w.readframes(w.getnframes())
+    audio += bytes(-len(audio) % FRAME_BYTES)  # pad the last frame
+    return [audio[i:i + FRAME_BYTES] for i in range(0, len(audio), FRAME_BYTES)]
+
+
+class Call:
+    """One scripted call over one WebSocket."""
+
+    def __init__(self, ws) -> None:
+        self.ws = ws
+        self.page = SimPage()
+        self.mic: list[bytes] = []       # frames waiting to be "spoken"
+        self.heard: dict[int, str] = {}  # server turn -> text it heard
+        self.replied: set[int] = set()   # turns with reply_done
+        self.ended: set[int] = set()     # turns whose audio finished playing
+        self.closed = False
+
+    async def page_says(self, messages: list[dict]) -> None:
+        for m in messages:
+            if m["type"] == "playback_ended":
+                self.ended.add(m["turn"])
+            await self.ws.send(json.dumps(m))
+
+    async def send_mic(self) -> None:
+        """A microphone never stops: speech when queued, silence otherwise."""
+        t0 = time.monotonic()
+        i = 0
+        while not self.closed:
+            await asyncio.sleep(max(0.0, t0 + i * 0.02 - time.monotonic()))
+            frame = self.mic.pop(0) if self.mic else SILENCE
+            try:
+                await self.ws.send(frame)
+                await self.page_says(self.page.tick(time.monotonic()))
+            except websockets.exceptions.ConnectionClosed:
+                return
+            i += 1
+
+    async def receive(self) -> None:
+        try:
+            async for raw in self.ws:
+                now = time.monotonic()
+                if isinstance(raw, bytes):
+                    await self.page_says(self.page.audio(len(raw), now))
+                    continue
+                msg = json.loads(raw)
+                kind = msg.get("type")
+                if kind == "audio_start":
+                    self.page.audio_start(msg["turn"])
+                elif kind == "audio_stop":
+                    await self.page_says(self.page.stop(now))
+                elif kind == "turn":
+                    self.heard[msg["turn"]] = msg["text"]
+                elif kind == "reply_done":
+                    self.replied.add(msg["turn"])
+        except websockets.exceptions.ConnectionClosed:
+            pass
+        finally:
+            self.closed = True
+
+    async def until(self, ready, what: str) -> bool:
+        deadline = time.monotonic() + WAIT_S
+        while not ready():
+            if self.closed or time.monotonic() > deadline:
+                print(f"      ! gave up waiting for {what}")
+                return False
+            await asyncio.sleep(0.01)
+        return True
+
+    def latest_turn(self) -> int:
+        return max(self.heard, default=0)
+
+    async def finished(self, turn: int) -> None:
+        """Wait until the agent's answer to `turn` has been fully played."""
+        if turn and turn in self.heard and not self.heard[turn].strip() and turn not in self.replied:
+            await asyncio.sleep(1.0)  # a wordless turn may get no answer: just pause
+            return
+        await self.until(lambda: turn in self.ended, f"turn {turn}'s answer to finish")
+
+
+async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str]]:
+    async with websockets.connect(URL, origin=ORIGIN) as ws:
+        await ws.send(json.dumps({"type": "start", "sample_rate": 16000, "encoding": "linear16"}))
+        call = Call(ws)
+        tasks = [asyncio.create_task(call.send_mic()), asyncio.create_task(call.receive())]
+        results = []
+        last = 0  # the greeting is turn 0
+        for n, line in enumerate(spec["turns"], start=1):
+            cut_ms = line.get("interrupt_after_ms")
+            if cut_ms:
+                await call.until(
+                    lambda: call.page.turn == last and call.page.playing
+                    and call.page.played_ms(time.monotonic()) >= cut_ms,
+                    f"{cut_ms} ms of turn {last}'s answer")
+            else:
+                await call.finished(last)
+                await asyncio.sleep(gap_s)
+            call.mic.extend(frames_of(audio_path(spec["name"], n, spec["voice"], line["say"])))
+            await call.until(lambda: call.latest_turn() > last, f"the server to hear line {n}")
+            last = call.latest_turn()
+            results.append((line["say"], call.heard.get(last, "")))
+        await call.finished(last)
+        await ws.send(json.dumps({"type": "stop"}))
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10)
+        extra = len(call.heard) - len(spec["turns"])
+        if extra:
+            print(f"      ! server counted {len(call.heard)} turns for {len(spec['turns'])} lines")
+        return results
+
+
+def start_server(log_path: pathlib.Path) -> subprocess.Popen:
+    env = {**os.environ, "LATENCY_LOG_PATH": str(log_path)}
+    server_log = open(log_path.with_suffix(".server.log"), "w")  # lengths only, never words
+    server = subprocess.Popen(
+        ["uv", "run", "uvicorn", "clinic_voice.app:app", "--port", str(PORT)],
+        cwd=ROOT, env=env, stdout=server_log, stderr=subprocess.STDOUT)
+    for _ in range(100):
+        try:
+            if httpx.get(f"http://127.0.0.1:{PORT}/health", timeout=0.5).status_code == 200:
+                return server
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.2)
+    server.terminate()
+    sys.exit("server did not start")
+
+
+async def main() -> None:
+    script = json.loads(SCRIPT.read_text())
+    if len(sys.argv) > 1:
+        script["calls"] = [c for c in script["calls"] if c["name"] in sys.argv[1:]]
+    missing = [c["name"] for c in script["calls"] for n, t in enumerate(c["turns"], 1)
+               if not audio_path(c["name"], n, c["voice"], t["say"]).exists()]
+    if missing:
+        sys.exit("caller audio missing: run scripts/eval/make_audio.py first")
+    log_path = ROOT / "logs" / f"eval-{time.strftime('%Y%m%dT%H%M%S')}.jsonl"
+    log_path.parent.mkdir(exist_ok=True)
+    server = start_server(log_path)
+    try:
+        for spec in script["calls"]:
+            print(f"\n== {spec['name']} ({spec['voice']})")
+            for said, heard in await run_call(spec, script["gap_ms"] / 1000):
+                mark = "  " if words(said) == words(heard) else "~ "  # punctuation ignored
+                print(f"   {mark}said: {said!r:52} heard: {heard!r}")
+            await asyncio.sleep(1.0)
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+    print(f"\nlatency log: {log_path.relative_to(ROOT)}")
+    print(report(load(log_path)))
+    print("(simulated page: a real browser adds ~20 ms before sound; numbers are best case)")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

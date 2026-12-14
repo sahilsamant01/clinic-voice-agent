@@ -16,3 +16,6 @@ recordings/
 
 # Latency logs (local measurements)
 logs/
+
+# Generated caller audio for the scripted run (D-012)
+eval_audio/

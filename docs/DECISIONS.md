@@ -610,3 +610,48 @@ Telling "go on" from "stop" by meaning is later work.
   3. **Pause splits a sentence.** "Can I have on Thursday ... and 10PM?" had a 0.73 s pause, longer than the 500 ms silence wait, so it became two turns and the second half counted as a barge-in (which helpfully cut the half-answer). **Watch item for step 8 tuning** (silence wait vs latency trade-off).
   4. **STT mishears** ("Sharia", "Can I have on Thursday"): not barge-in. Revisit with Nova-3 keyterms once booking has names and dates.
 - Turn latency p95 1350 ms (FAIL vs 1200): the known step-6 gap; speculative start is the planned fix.
+
+## D-012 Step 8: a scripted latency run (2026-12-14)
+
+**Context.** Every latency number so far came from live calls: real, but
+never the same twice, so a change can't be shown to help. Week 2 tunes
+latency (speculative start, silence wait) and needs a fixed yardstick.
+
+**Decision.**
+- Caller script as text, committed: `scripts/eval/calls.json`. Made-up
+  lines, no real names. Some turns interrupt the agent after a set time.
+- Caller audio from macOS `say` (free, offline, 16 kHz WAV directly),
+  generated into `eval_audio/`, which git ignores. No audio committed.
+- `scripts/run_eval.py` plays the calls into the real server in real time
+  AND acts as the page: playback_started when the agent's audio arrives,
+  playback_ended once that audio's length has passed, playback_stopped with
+  the ms "heard" when it interrupts. Without this the server would think
+  the agent never stops talking and count every turn as a barge-in.
+- Own latency log per run; the usual report (stages, turn p95, barge-in).
+
+**Alternatives.** Replaying real recordings (personal data, fixed words and
+timing); Deepgram Aura as the caller (costs per generation; use later if
+`say` proves too easy); real Chrome with a fake mic (includes the real
+page, but slow and flaky; the page adds ~20 ms, measured live); tests with
+fakes (exist, but can't measure real Deepgram/Groq timing).
+
+**Limits, stated up front.** `say` is clean speech: STT will be faster and
+more accurate than with real callers, so these are best-case numbers. The
+page is simulated: real playback adds ~20 ms (worklet jitter buffer).
+Booking completion rate can't be measured yet: there is no booking.
+
+**Cost.** ~9 cents of Deepgram credit per run (~3 min STT, ~2,100 chars TTS).
+Groq free tier: ~36 requests over ~5 minutes, inside 30 RPM / 8K TPM.
+
+**D-012 baseline (2026-12-14).** 6 calls, 30 lines, 28 timed turns.
+- Turn latency p50 1123 / **p95 1736 ms: FAIL** vs 1200. Barge-in stop p50 262 / p95 264 ms: PASS (n=5).
+- Stage p50 (ms after speech end): turn_end 521, stt_final 548, llm_first_token 735, tts_first_byte 1122.
+- The tail is the LLM: first token usually 130-190 ms after the text, but 300-550 ms on 6 of 29 turns and 1022 ms once.
+  TTS first byte adds ~350 ms, up to ~750. The 520 ms silence wait is fixed and the largest single piece.
+- The script reproduced two live findings without a human:
+  "Any day after three ... in the afternoon" split into two turns at a pause (watch item 2 of D-011);
+  short single words from one voice ("Booking.", "Nine.") were missed or heard as empty.
+- STT on `say` voices: 19 of 30 lines word-perfect; the rest are formatting ("02:30") or names
+  ("Sam Gooyan", "Priyasha"), matching the live finding that names need keyterms.
+- Takeaway for week 2: speculative start attacks the 520 ms wait; LLM variance needs either a faster
+  path (shorter prompt, fewer history turns) or measuring Groq at quieter times. Compare 2 runs per change.

@@ -1,0 +1,48 @@
+{
+  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices.",
+  "gap_ms": 1200,
+  "calls": [
+    {"name": "book-simple", "voice": "Karen", "turns": [
+      {"say": "Hi, I'd like to book an appointment please."},
+      {"say": "Thursday morning, if you have anything."},
+      {"say": "Around ten o'clock would be good."},
+      {"say": "My name is Alex Taylor."},
+      {"say": "Thanks, that's all."}
+    ]},
+    {"name": "change-mind", "voice": "Daniel", "turns": [
+      {"say": "Can I book a check up for Monday?"},
+      {"say": "Actually, make it Tuesday instead.", "interrupt_after_ms": 800},
+      {"say": "In the afternoon, maybe two thirty."},
+      {"say": "It's Jordan Lee."},
+      {"say": "Great, thank you."}
+    ]},
+    {"name": "cancel", "voice": "Moira", "turns": [
+      {"say": "Hello, I need to cancel my appointment."},
+      {"say": "It was for Friday at nine."},
+      {"say": "Sam Nguyen."},
+      {"say": "No, that's everything, thanks."},
+      {"say": "Bye."}
+    ]},
+    {"name": "interrupt-greeting", "voice": "Rishi", "turns": [
+      {"say": "Sorry, I want to move my booking.", "interrupt_after_ms": 1000},
+      {"say": "From Wednesday to Thursday."},
+      {"say": "Wait, no, I mean Friday.", "interrupt_after_ms": 700},
+      {"say": "Morning is best."},
+      {"say": "Priya Shah. Thanks."}
+    ]},
+    {"name": "off-topic", "voice": "Kathy", "turns": [
+      {"say": "What's the weather like today?"},
+      {"say": "Okay, then can I book something for next week?"},
+      {"say": "Any day after three in the afternoon."},
+      {"say": "Hold on, let me check my diary.", "interrupt_after_ms": 900},
+      {"say": "Wednesday works. Thanks."}
+    ]},
+    {"name": "short-answers", "voice": "Albert", "turns": [
+      {"say": "Booking."},
+      {"say": "Tomorrow."},
+      {"say": "Nine."},
+      {"say": "Chris."},
+      {"say": "Yes."}
+    ]}
+  ]
+}
