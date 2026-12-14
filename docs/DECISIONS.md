@@ -837,6 +837,13 @@ reliable browser signal for "Bluetooth ready").
 
 **Cost.** The greeting starts ~0.5 s later. Turn latency is unaffected.
 
+**Raised to 1000 ms (same day).** With 500 ms the caller heard the whole
+greeting once, then on a later call with the same Bluetooth headphones
+missed its first half again. The mic is live sooner than the headset's
+sound output finishes switching, and that switch time varies. 1000 ms
+costs another 0.5 s before the greeting. If it still clips, raising the
+wait further is not the fix.
+
 ## D-017 Retry once when the model's reply is empty (2026-12-14)
 
 **Context.** Live, Groq returned an empty reply (1 token) on 2 of ~16
@@ -883,3 +890,45 @@ reply), and in 0 of 6 with it kept. So `tts_max_lead_ms` defaults to 400:
 the opening is kept and only pauses inside a reply are capped. The "first
 word ~0.2 s sooner" gain is given up. A larger page start buffer would win
 most of it back at the same cost, so it is not worth the change.
+
+## D-019 Echo guard: duck, then decide (2026-12-14)
+
+**Context.** On laptop speakers the mic hears the agent's own voice (one
+live barge-in had echo_score 1.00: every "caller" word was the agent's) or
+room noise (one had no words at all). Barge-in (D-011) stops the agent for
+good after 250 ms of speech-like sound, before any words are known. The
+browser's echo cancellation is on but does not remove all of it.
+
+**Decision.** When the caller seems to talk over the agent (setting
+`echo_guard`, default on):
+1. *Suspect*: the page lowers the agent's volume to 20% at once (a 30 ms
+   ramp, so no click). The reply keeps going and keeps its place.
+2. *Decide* on the caller's words (interim or final text):
+   - words that are not mostly the agent's own -> real: full barge-in (D-011)
+   - 2+ words, >= 60% of them the agent's -> echo: volume back, carry on
+   - one word that the agent also said -> wait for more; at turn end, real
+   - the sound ends with no words -> noise: volume back, carry on
+   An echo or noise "turn" gets no reply and never enters history. No
+   hidden reply (D-015) starts while a decision is pending.
+"What the agent said" is the text sent to Aura for the interrupted reply.
+
+**Alternatives.** Wait for words before any reaction (~0.6 s to stop:
+fails the 300 ms target); more speech before reacting (echo is continuous);
+our own echo cancellation on the server (aligning the played audio with
+the mic is hard, and the browser already does it).
+
+**Measuring.** New event AGENT_DUCKED (server sends "duck"). The report
+shows barge-in time to duck (target < 300 ms) and time to full stop
+separately. The call log counts `echo_rejected` and `noise_rejected`.
+
+**Risks.** A short real reply made of the agent's own words ("Thursday
+at ten" while the agent says it) can be judged echo. Deepgram lag keeps the
+agent ducked longer; with no words, the turn's own end (<= 1 s finalize
+timeout) settles it as noise.
+
+**Found while building it.** When real words are confirmed only at the end
+of the caller's turn, the reply used to start before the page reported how
+much of the agent was heard, so the model was never told it had been
+interrupted. Now, with the guard on, that reply waits for the page's
+"stopped" report (at most 300 ms, then it replies anyway), and no hidden
+reply (D-015) starts while a stop report is outstanding (guard on or off).

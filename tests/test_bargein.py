@@ -1,6 +1,6 @@
 import pytest
 
-from clinic_voice.bargein import echo_score, for_model, heard_text
+from clinic_voice.bargein import echo_score, for_model, heard_text, judge_interruption
 
 S1 = "Thank you."                          # 10 chars
 S2 = "What time on Thursday suits you?"    # 32 chars
@@ -67,3 +67,23 @@ def test_for_model_turns_interrupted_replies_into_full_text_plus_note():
         {"role": "user", "content": "Ten"},
         {"role": "assistant", "content": "Okay."},
     ]
+
+
+# --- D-019: echo guard verdicts ---
+
+AGENT = "Thanks for calling the clinic. What day would you like to come in?"
+
+
+@pytest.mark.parametrize("caller, final, verdict", [
+    ("", False, None),                         # no words yet: keep waiting
+    ("", True, "noise"),                       # sound ended with no words
+    ("stop please", False, "real"),            # not the agent's words
+    ("what day would", False, "echo"),         # the agent's own words
+    ("calling the clinic", True, "echo"),
+    ("day", False, None),                      # one word the agent also said: wait
+    ("day", True, "real"),                     # ...and at the end it counts as real
+    ("hello", False, "real"),                  # one word the agent did not say
+    ("what day tomorrow please", False, "real"),  # 2 of 4 = 50% agent words
+])
+def test_judge_interruption(caller, final, verdict):
+    assert judge_interruption(caller, AGENT, final=final) == verdict

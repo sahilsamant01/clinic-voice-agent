@@ -19,7 +19,7 @@
   </style>
 </head>
 <body>
-  <h1>Step 7: barge-in</h1>
+  <h1>Week 2: barge-in with echo guard</h1>
   <p>Press Start and talk. The server decides when you've finished each turn
      (after about half a second of silence), lists it below, and the agent
      answers out loud. Talk over it and it stops to listen.</p>
@@ -121,6 +121,8 @@ startBtn.onclick = async () => {
         audioTurn = msg.turn;
       } else if (msg.type === "audio_stop") {
         player.port.postMessage({ cmd: "stop" });
+      } else if (msg.type === "duck" || msg.type === "unduck") {
+        player.port.postMessage({ cmd: msg.type });  // D-019: maybe an interruption
       } else if (msg.type === "reply_done" && msg.turn === 0) {
         // The greeting: the agent speaks first.
         const li = document.createElement("li");

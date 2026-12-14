@@ -36,6 +36,7 @@ class Event(StrEnum):
     # stages: the report shows them in their own section.
     BARGE_IN_SPEECH = "barge_in_speech"  # caller's interrupting speech began
     AGENT_STOPPED = "agent_stopped"      # page confirmed the agent is silent
+    AGENT_DUCKED = "agent_ducked"        # echo guard: "duck" sent, agent backs off (D-019)
 
 
 TURN_STAGES = list(Event)[: list(Event).index(Event.PLAYBACK_STARTED) + 1]

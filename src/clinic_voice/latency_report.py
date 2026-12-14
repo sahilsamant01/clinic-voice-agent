@@ -107,21 +107,33 @@ def report(log: LoadedLog) -> str:
     return "\n".join(lines)
 
 
-def barge_in_lines(log: LoadedLog) -> list[str]:
-    """Caller starts talking over the agent -> agent silent (D-011)."""
-    ms = [
-        (ev[Event.AGENT_STOPPED] - ev[Event.BARGE_IN_SPEECH]) * 1000
-        for ev in log.turns.values()
-        if Event.BARGE_IN_SPEECH in ev and Event.AGENT_STOPPED in ev
-    ]
-    if not ms:
-        return []
-    p95 = percentile(ms, 95)
-    verdict = "PASS" if p95 < BARGE_IN_TARGET_P95_MS else "FAIL"
+def _gaps_ms(log: LoadedLog, end: Event) -> list[float]:
     return [
-        f"barge-in: n={len(ms)} p50={percentile(ms, 50):.0f} ms, p95 = {p95:.0f} ms, "
+        (ev[end] - ev[Event.BARGE_IN_SPEECH]) * 1000
+        for ev in log.turns.values()
+        if Event.BARGE_IN_SPEECH in ev and end in ev
+    ]
+
+
+def barge_in_lines(log: LoadedLog) -> list[str]:
+    """Caller starts talking over the agent -> agent backs off (D-011).
+    With the echo guard (D-019) "backs off" is the duck, which has the
+    target; the full stop comes once real words are heard."""
+    ducked = _gaps_ms(log, Event.AGENT_DUCKED)
+    stopped = _gaps_ms(log, Event.AGENT_STOPPED)
+    timed, label = (ducked, "barge-in, agent backs off (duck)") if ducked else (stopped, "barge-in")
+    if not timed:
+        return []
+    p95 = percentile(timed, 95)
+    verdict = "PASS" if p95 < BARGE_IN_TARGET_P95_MS else "FAIL"
+    lines = [
+        f"{label}: n={len(timed)} p50={percentile(timed, 50):.0f} ms, p95 = {p95:.0f} ms, "
         f"target < {BARGE_IN_TARGET_P95_MS:.0f} ms: {verdict}",
     ]
+    if ducked and stopped:
+        lines.append(f"barge-in, full stop after real words: n={len(stopped)} "
+                     f"p50={percentile(stopped, 50):.0f} ms, p95 = {percentile(stopped, 95):.0f} ms")
+    return lines
 
 
 def main(argv: list[str]) -> int:

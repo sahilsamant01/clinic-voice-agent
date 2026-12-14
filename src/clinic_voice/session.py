@@ -52,7 +52,7 @@ from typing import Protocol
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from clinic_voice.bargein import echo_score, for_model, heard_text, words
+from clinic_voice.bargein import echo_score, for_model, heard_text, judge_interruption, words
 from clinic_voice.chunker import first_sentence
 from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
@@ -68,6 +68,7 @@ from clinic_voice.turn import SilenceHeld, SpeechResumed, SpeechStarted, TurnCon
 log = logging.getLogger("clinic_voice")
 
 EXPECTED_SAMPLE_RATE = 16000
+STOP_REPORT_WAIT_S = 0.3  # longest a reply waits for the page's "stopped" report (D-019)
 EXPECTED_ENCODING = "linear16"
 BYTES_PER_SECOND = EXPECTED_SAMPLE_RATE * 2
 # One second of 16 kHz 16-bit audio. Real frames are 640 bytes (20 ms);
@@ -163,6 +164,15 @@ class Guess:
 
 
 @dataclass
+class Suspect:
+    """Speech over the agent that may or may not be an interruption (D-019)."""
+
+    caller_turn: int
+    agent_turn: int | None
+    speech_at_s: float
+
+
+@dataclass
 class WaitingTurn:
     """A turn that has ended but whose final text hasn't arrived yet."""
 
@@ -231,6 +241,8 @@ class CallSession:
         self.reply_index: dict[int, int] = {}  # turn -> index of its reply in history
         self.spoken: dict[int, list[dict]] = {}  # turn -> chunks sent to speech, in order
         self.last_audio_turn: int | None = None
+        self.reply_after_stop: tuple[int, str] | None = None  # caller turn, text: waits for the stop report
+        self.stop_wait: asyncio.Task | None = None
         self.pending_stop: tuple[int, int] | None = None  # (agent turn, caller turn) awaiting page report
         self.barge_context: dict[int, str] = {}  # caller turn -> what the agent was saying
         self.barge_ins = 0
@@ -242,6 +254,9 @@ class CallSession:
         # Speculative start (D-013): one hidden reply at most, for the turn in progress.
         self.guess: Guess | None = None
         self.guesses = {"started": 0, "adopted": 0, "mismatched": 0, "resumed": 0}
+        self.suspect: Suspect | None = None   # echo guard: decision pending (D-019)
+        self.ignored_turns: set[int] = set()  # echo or noise: no reply, not in history
+        self.rejected = {"echo": 0, "noise": 0}
         self.untimed_turns: set[int] = set()   # fixed lines, not model replies: kept out of latency stats
         # Timeline: for each frame, (audio seconds received so far, server
         # clock when it arrived). Converts the detector's audio time into
@@ -306,6 +321,8 @@ class CallSession:
             if self.guess:
                 pending.append(self.guess.task)
             pending.append(self.greet_task)
+            if self.stop_wait:
+                pending.append(self.stop_wait)
             if self.speech_task:
                 pending.append(self.speech_task)
             for task in pending:
@@ -318,9 +335,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "barge_ins=%d empty_retries=%d pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "barge_ins=%d rejected=%s empty_retries=%d pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.barge_ins, self.empty_retries, self.pauses.summary(), self.speech_during_playback, self.guesses,
+                self.early_finalizes, self.replies_cancelled, self.barge_ins, self.rejected, self.empty_retries, self.pauses.summary(), self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -375,7 +392,7 @@ class CallSession:
                 elif kind == "playback_ended":
                     self._on_playback_ended(control.get("turn"))
                 elif kind == "playback_stopped":
-                    self._on_playback_stopped(control.get("turn"), control.get("played_ms"))
+                    await self._on_playback_stopped(control.get("turn"), control.get("played_ms"))
 
     def _note_arrival(self, frame_bytes: int) -> None:
         received = self._audio_end_s[-1] if self._audio_end_s else 0.0
@@ -393,7 +410,10 @@ class CallSession:
         if self.agent_playing:
             self.speech_during_playback += 1
         if self._agent_has_floor():
-            await self._barge_in(event.at_s)
+            if self.settings.echo_guard:
+                await self._suspect(event.at_s)
+            else:
+                await self._barge_in(self.turn_number + 1, event.at_s)
         self.turn_number += 1
         await self._send({"type": "vad", "speaking": True, "turn": self.turn_number})
 
@@ -444,6 +464,14 @@ class CallSession:
         # Log length only, never the words: callers to a clinic say names,
         # dates of birth and symptoms. Logs are not the place for that.
         log.info("turn %d complete via %s, %d chars", turn.number, reason, len(text))
+        if self.suspect and self.suspect.caller_turn == turn.number:
+            await self._decide(text, final=True)
+        if turn.number in self.ignored_turns:
+            # Echo or noise (D-019): no reply, and it never enters history.
+            self.ignored_turns.discard(turn.number)
+            self._drop_guess()
+            await self._send({"type": "turn", "turn": turn.number, "text": text, "ignored": True})
+            return
         interrupted = turn.number in self.barge_context
         if interrupted:
             # Only a number is logged: how much of what the caller "said" was
@@ -452,6 +480,15 @@ class CallSession:
                      turn.number, echo_score(text, self.barge_context.pop(turn.number)))
         await self._send({"type": "turn", "turn": turn.number, "text": text})
         guess, self.guess = self.guess, None
+        if self.settings.echo_guard and self.pending_stop and self.pending_stop[1] == turn.number and text.strip():
+            # The page hasn't said yet how much of the agent was heard. The
+            # model must be told it was interrupted, so wait for that report
+            # (D-019: with the echo guard, the stop can come this late).
+            if guess:
+                guess.task.cancel()
+            self.reply_after_stop = (turn.number, text)
+            self.stop_wait = asyncio.create_task(self._reply_without_stop_report())
+            return
         if guess and guess.turn == turn.number and text.strip() and words(text) == guess.words:
             self.guesses["adopted"] += 1
             await self._start_reply(turn.number, text, task=guess.task, gate=guess.gate)
@@ -474,7 +511,7 @@ class CallSession:
         (D-015). Live (interim) text is never used: it arrives too late to
         be complete (D-013 follow-up)."""
         pause_s = self.detector.pause_started_s
-        if (not self.settings.speculative_start or self.guess or self.waiting
+        if (not self.settings.speculative_start or self.guess or self.waiting or self.suspect or self.ignored_turns or self.pending_stop
                 or pause_s is None or not self._covered(pause_s)):
             return
         guess_text = " ".join(self.final_texts).strip()
@@ -719,11 +756,39 @@ class CallSession:
         writing = self.reply_task is not None and not self.reply_task.done()
         return writing or bool(self.speech_queue) or self.agent_playing
 
-    async def _barge_in(self, speech_at_s: float) -> None:
-        caller_turn = self.turn_number + 1
+    async def _suspect(self, speech_at_s: float) -> None:
+        """Maybe an interruption, maybe the agent's own echo or a noise:
+        back off now, decide on the words (D-019)."""
+        self.suspect = Suspect(self.turn_number + 1, self.reply_turn, speech_at_s)
+        self.latency.mark(self.call_id, self.suspect.caller_turn, Event.BARGE_IN_SPEECH, at=self._clock_at(speech_at_s))
+        await self._send({"type": "duck"})
+        self.latency.mark(self.call_id, self.suspect.caller_turn, Event.AGENT_DUCKED)
+        log.info("turn %d: speech over agent turn %s; ducked", self.suspect.caller_turn, self.reply_turn)
+
+    async def _decide(self, text: str, final: bool) -> None:
+        s = self.suspect
+        said = " ".join(c["text"] for c in self.spoken.get(s.agent_turn, [])) if s.agent_turn is not None else ""
+        verdict = judge_interruption(text, said, final)
+        if verdict is None:
+            return  # not enough words yet
+        self.suspect = None
+        if verdict == "real":
+            if self._agent_has_floor():
+                await self._barge_in(s.caller_turn, s.speech_at_s, mark_speech=False)
+            else:
+                await self._send({"type": "unduck"})  # it finished on its own meanwhile
+            return
+        # Numbers only: the verdict, never the words.
+        self.rejected[verdict] += 1
+        self.ignored_turns.add(s.caller_turn)
+        log.info("turn %d: %s, not an interruption; agent carries on", s.caller_turn, verdict)
+        await self._send({"type": "unduck"})
+
+    async def _barge_in(self, caller_turn: int, speech_at_s: float, mark_speech: bool = True) -> None:
         agent_turn = self.reply_turn
         self.barge_ins += 1
-        self.latency.mark(self.call_id, caller_turn, Event.BARGE_IN_SPEECH, at=self._clock_at(speech_at_s))
+        if mark_speech:
+            self.latency.mark(self.call_id, caller_turn, Event.BARGE_IN_SPEECH, at=self._clock_at(speech_at_s))
         if self.reply_task and not self.reply_task.done():
             self.reply_task.cancel()
             # Wait for it to finish cancelling: its partial text must be in
@@ -755,7 +820,20 @@ class CallSession:
         self.history[index]["heard"] = heard  # for_model turns this into a note
         log.info("agent turn %d cut off: %d of %d chars heard", agent_turn, len(heard), len(full))
 
-    def _on_playback_stopped(self, number, played_ms) -> None:
+    async def _release_reply(self) -> None:
+        number, text = self.reply_after_stop
+        self.reply_after_stop = None
+        if self.stop_wait and self.stop_wait is not asyncio.current_task():
+            self.stop_wait.cancel()
+        await self._start_reply(number, text)
+
+    async def _reply_without_stop_report(self) -> None:
+        await asyncio.sleep(STOP_REPORT_WAIT_S)
+        if self.reply_after_stop:
+            log.warning("turn %d: no playback_stopped from the page; replying anyway", self.reply_after_stop[0])
+            await self._release_reply()
+
+    async def _on_playback_stopped(self, number, played_ms) -> None:
         self.agent_playing = False
         if not self.pending_stop:
             return
@@ -765,6 +843,8 @@ class CallSession:
         ok = isinstance(played_ms, (int, float)) and not isinstance(played_ms, bool) and played_ms >= 0
         same_turn = number == agent_turn
         self._keep_heard(agent_turn, played_ms if ok and same_turn else 0)
+        if self.reply_after_stop:
+            await self._release_reply()
 
     def _on_playback_ended(self, number) -> None:
         # Ignore a late "finished" for an older turn while newer audio plays.
@@ -805,6 +885,8 @@ class CallSession:
                     "speech_final": t.speech_final,
                 })
 
+            if self.suspect and t.text:  # echo guard: judge the words so far (D-019)
+                await self._decide(" ".join([*self.final_texts, self.latest_interim]).strip(), final=False)
             if t.is_final:
                 self._maybe_start_guess()
             # An empty final still counts: it can be the one that covers

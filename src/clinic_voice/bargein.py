@@ -60,6 +60,24 @@ def echo_score(caller_text: str, agent_text: str) -> float:
     return round(sum(w in agent for w in said) / len(said), 2)
 
 
+ECHO_MIN = 0.6  # at least this share of the caller's words were the agent's: echo
+
+
+def judge_interruption(caller_text: str, agent_text: str, final: bool) -> str | None:
+    """Echo guard (D-019): is speech over the agent a real interruption?
+    Returns "real", "echo", "noise", or None for "can't tell yet".
+    `final` = the caller's speech is over, so no more words are coming."""
+    said = words(caller_text)
+    if not said:
+        return "noise" if final else None
+    if echo_score(caller_text, agent_text) < ECHO_MIN:
+        return "real"
+    if len(said) >= 2:
+        return "echo"
+    # One word the agent also said: too little to call it echo.
+    return "real" if final else None
+
+
 def interrupted_note(heard: str) -> dict:
     if heard:
         text = f'The caller interrupted your last reply. They only heard: "{heard}"'

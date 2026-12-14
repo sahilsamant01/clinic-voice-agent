@@ -48,8 +48,10 @@ class Settings(BaseSettings):
     # Start the LLM on a guess at the caller's words during the silence wait (D-013).
     # Greet only after this much caller audio has arrived: the mic (and a
     # Bluetooth headset's mode switch) is live by then (D-016).
-    greet_after_audio_ms: int = Field(default=500, ge=0)
+    greet_after_audio_ms: int = Field(default=1000, ge=0)  # 500 clipped once on Bluetooth (D-016)
     greet_max_wait_ms: int = Field(default=2000, gt=0)
+    # Speech over the agent: duck first, stop only for real words (D-019).
+    echo_guard: bool = True
     speculative_start: bool = True  # D-015: starts on final text; 49/49 adopted in scripted runs
     # After a turn ends: how long to wait for Deepgram's final text.
     finalize_timeout_ms: int = Field(default=1000, gt=0)

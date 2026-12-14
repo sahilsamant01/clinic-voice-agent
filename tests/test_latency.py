@@ -156,3 +156,23 @@ def test_report_has_barge_in_section(tmp_path):
     text = report(load(path))
     assert "barge-in: n=4 p50=250 ms, p95 = 400 ms, target < 300 ms: FAIL" in text
     assert "barge_in_speech" not in text and "agent_stopped" not in text  # not turn stages
+
+
+def test_report_splits_duck_and_full_stop_with_the_echo_guard(tmp_path):
+    clock = FakeClock()
+    path = tmp_path / "lat.jsonl"
+    log = LatencyLog(path, clock=clock)
+    # turns 1-3: ducked; 1 and 2 then really stopped, 3 was echo (no stop)
+    for turn, duck_ms, stop_ms in [(1, 250, 600), (2, 270, 700), (3, 260, None)]:
+        clock.now = turn * 10.0
+        log.mark("s1", turn, Event.BARGE_IN_SPEECH)
+        clock.now = turn * 10.0 + duck_ms / 1000
+        log.mark("s1", turn, Event.AGENT_DUCKED)
+        if stop_ms:
+            clock.now = turn * 10.0 + stop_ms / 1000
+            log.mark("s1", turn, Event.AGENT_STOPPED)
+    log.close()
+    text = report(load(path))
+    assert "barge-in, agent backs off (duck): n=3 p50=260 ms, p95 = 270 ms, target < 300 ms: PASS" in text
+    assert "barge-in, full stop after real words: n=2 p50=600 ms, p95 = 700 ms" in text
+    assert "agent_ducked" not in text

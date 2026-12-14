@@ -279,6 +279,7 @@ def client(tmp_path, monkeypatch, stt, vad, llm, tts, request):
     monkeypatch.setenv("FINALIZE_TIMEOUT_MS", "200")
     monkeypatch.setenv("GREET_AFTER_AUDIO_MS", "0")  # greet at once unless a test says otherwise
     monkeypatch.setenv("TTS_MAX_PAUSE_MS", "0")      # the fake voice is all "silence" to the pause filter
+    monkeypatch.setenv("ECHO_GUARD", "false")        # barge-in tests expect the immediate stop (D-011)
     # Per-test settings: @pytest.mark.settings(early_finalize_ms=0)
     marker = request.node.get_closest_marker("settings")
     for name, value in (marker.kwargs if marker else {}).items():
@@ -1207,3 +1208,118 @@ def test_long_silences_in_speech_are_capped_before_the_page(client, stt, vad, tt
         assert hang_up(ws) == 1000
     assert got == expected
     assert "pauses={'trimmed_ms': 670, 'lead_trimmed_ms': 220}" in caplog.text
+
+
+# --- D-019: echo guard ---
+
+def read_json_until(ws, pred):
+    """Raw read (speech traffic included); JSON messages up to and including pred."""
+    out = []
+    while True:
+        m = ws.receive()
+        if m["type"] == "websocket.close":
+            raise AssertionError("closed early")
+        if m.get("text") is not None:
+            out.append(json.loads(m["text"]))
+            if pred(out[-1]):
+                return out
+
+
+def talk_over_greeting(ws):
+    ws.send_text(START)
+    read_until_type(ws, "audio_start")
+    ws.send_text(json.dumps({"type": "playback_started", "turn": 0}))
+    stream_frames(ws, len(SPEECH_THEN_QUIET))
+
+
+@pytest.mark.settings(echo_guard=True)
+def test_guard_real_words_duck_then_stop(client, stt, vad, llm, tts, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Thursday please"}
+    with connect(client) as ws:
+        talk_over_greeting(ws)
+        msgs = read_json_until(ws, lambda m: m["type"] == "audio_stop")
+        ws.send_text(json.dumps({"type": "playback_stopped", "turn": 0, "played_ms": 40}))
+        receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 1)
+        assert hang_up(ws) == 1000
+    kinds = [m["type"] for m in msgs]
+    assert kinds.index("duck") < kinds.index("audio_stop") and "unduck" not in kinds
+    history = llm["made"][0].calls[0]
+    assert history[-1] == {"role": "user", "content": "Thursday please"}
+    # Confirmed only at the turn's end, but the model still learns what was heard.
+    assert history[-2]["role"] == "system" and "only heard" in history[-2]["content"]
+    assert "no playback_stopped" not in caplog.text        # the report released it, not the timeout
+    t = {r["event"]: r["t"] for r in read_latency(tmp_path) if r["turn"] == 1}
+    assert t["barge_in_speech"] <= t["agent_ducked"] <= t["agent_stopped"]
+
+
+@pytest.mark.settings(echo_guard=True)
+def test_guard_echo_ducks_then_carries_on(client, stt, vad, llm, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "you've reached the clinic"}  # the agent's own words
+    with connect(client) as ws:
+        talk_over_greeting(ws)
+        msgs = read_json_until(ws, lambda m: m["type"] == "turn" and m["turn"] == 1)
+        assert hang_up(ws) == 1000
+    kinds = [m["type"] for m in msgs]
+    assert kinds.index("duck") < kinds.index("unduck") and "audio_stop" not in kinds
+    assert msgs[-1]["ignored"] is True
+    assert not llm["made"] or not llm["made"][0].calls     # no reply to an echo
+    assert "rejected={'echo': 1, 'noise': 0}" in caplog.text and "barge_ins=0" in caplog.text
+
+
+@pytest.mark.settings(echo_guard=True)
+def test_guard_noise_ducks_then_carries_on_without_go_ahead(client, stt, vad, llm, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ""}                 # a sound with no words
+    with connect(client) as ws:
+        talk_over_greeting(ws)
+        msgs = read_json_until(ws, lambda m: m["type"] == "turn" and m["turn"] == 1)
+        assert hang_up(ws) == 1000
+    kinds = [m["type"] for m in msgs]
+    assert kinds.index("duck") < kinds.index("unduck") and "audio_stop" not in kinds
+    assert GO_AHEAD not in tts["made"][0].spoken
+    assert "rejected={'echo': 0, 'noise': 1}" in caplog.text
+
+
+@pytest.mark.settings(echo_guard=True, speculative_start=True)
+def test_guard_starts_no_hidden_reply_while_deciding(client, stt, vad, llm, tts):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "you've reached the clinic"}
+    with connect(client) as ws:
+        talk_over_greeting(ws)
+        read_json_until(ws, lambda m: m["type"] == "turn" and m["turn"] == 1)
+        assert hang_up(ws) == 1000
+    assert not llm["made"] or not llm["made"][0].calls     # not even a hidden one
+
+
+@pytest.mark.settings(echo_guard=True, speculative_start=True)
+def test_guard_one_agent_word_waits_then_counts_as_real(client, stt, vad, llm, tts):
+    # "clinic" is in the greeting: during the pause we can't tell yet, so no
+    # hidden reply may start; at the turn's end one word counts as real.
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "clinic"}
+    with connect(client) as ws:
+        talk_over_greeting(ws)
+        read_json_until(ws, lambda m: m["type"] == "audio_stop")
+        ws.send_text(json.dumps({"type": "playback_stopped", "turn": 0, "played_ms": 40}))
+        receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 1)
+        assert hang_up(ws) == 1000
+    calls = llm["made"][0].calls
+    assert len(calls) == 1                                  # no hidden reply started early
+    assert any(m["role"] == "system" and "only heard" in m["content"] for m in calls[0])
+
+
+@pytest.mark.settings(echo_guard=True)
+def test_guard_replies_anyway_if_the_page_never_reports_the_stop(client, stt, vad, llm, tts, caplog):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Thursday please"}
+    with connect(client) as ws:
+        talk_over_greeting(ws)
+        read_json_until(ws, lambda m: m["type"] == "audio_stop")   # ...and no playback_stopped
+        receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 1)
+        assert hang_up(ws) == 1000
+    assert "no playback_stopped from the page" in caplog.text
