@@ -87,7 +87,16 @@ the LLM, TTS first byte ~350 ms after the first sentence.
    Probe says similar speed for short replies; the B2 run must confirm.
 
 ## Next
-1. After the Groq daily reset: one full scripted run (`uv run python
+0. B2 status (2026-12-15): JSON replies work. Full run with plain history:
+   8/29 rejected by Groq's JSON check. With JSON history (now in code):
+   28/28 valid, but the model copies `"date": null` and drops days (probe:
+   "Monday" blank 2/2 vs right 2/2 with a plain greeting). Next: probe
+   history that shows the format WITHOUT nulls (e.g. greeting as
+   `{"answer": ...}` only; details shown only when known), ~15 requests
+   spaced >= 8 s (8K tokens/min), then one full run. Fallback: plain history
+   + the json_validate_failed retry (right details, ~0.5 s on ~1 in 4 turns).
+   Latency with JSON: p50 ~1114 ms, p95 ~1405 ms.
+1. (Superseded by 0.) After the Groq daily reset: one full scripted run (`uv run python
    scripts/run_eval.py`, ~9 cents of Deepgram). Look at: booking details
    accuracy, replies ok/missing/invalid, turn latency (was p50 ~990 ms before
    B2), and that the pause-filter fix holds (TTS first byte -> page ~0 ms).
