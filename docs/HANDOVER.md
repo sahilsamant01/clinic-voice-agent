@@ -87,6 +87,9 @@ the LLM, TTS first byte ~350 ms after the first sentence.
    Probe says similar speed for short replies; the B2 run must confirm.
 
 ## Next
+(D-022, built 2026-12-15, uncommitted with B2: on a Groq rate limit the
+agent says "a little slow" (wait <= 60 s) or says goodbye and ends the call
+(wait > 60 s, or 3 in a row); the runner warns when a run was rate-limited.)
 0. B2 status (2026-12-15): JSON replies work. Full run with plain history:
    8/29 rejected by Groq's JSON check. With JSON history (now in code):
    28/28 valid, but the model copies `"date": null` and drops days (probe:
