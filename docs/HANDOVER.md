@@ -91,9 +91,11 @@ the LLM, TTS first byte ~350 ms after the first sentence.
    8/29 rejected by Groq's JSON check. With JSON history (now in code):
    28/28 valid, but the model copies `"date": null` and drops days (probe:
    "Monday" blank 2/2 vs right 2/2 with a plain greeting). Next: probe
-   history that shows the format WITHOUT nulls (e.g. greeting as
-   `{"answer": ...}` only; details shown only when known), ~15 requests
-   spaced >= 8 s (8K tokens/min), then one full run. Fallback: plain history
+   history that shows the format WITHOUT nulls: built as
+   LLM_HISTORY_FORMAT=known (uncommitted; default still "json"). Probe:
+   `uv run python scripts/eval/history_probe.py` (15 requests, ~2 min,
+   compares plain/json/known on validity and dates), then set the winner
+   as default and do one full run. Fallback: plain history
    + the json_validate_failed retry (right details, ~0.5 s on ~1 in 4 turns).
    Latency with JSON: p50 ~1114 ms, p95 ~1405 ms.
 1. (Superseded by 0.) After the Groq daily reset: one full scripted run (`uv run python
