@@ -87,26 +87,22 @@ the LLM, TTS first byte ~350 ms after the first sentence.
    Probe says similar speed for short replies; the B2 run must confirm.
 
 ## Next
-(D-022, built 2026-12-15, uncommitted with B2: on a Groq rate limit the
-agent says "a little slow" (wait <= 60 s) or says goodbye and ends the call
-(wait > 60 s, or 3 in a row); the runner warns when a run was rate-limited.)
-0. B2 status (2026-12-15): JSON replies work. Full run with plain history:
-   8/29 rejected by Groq's JSON check. With JSON history (now in code):
-   28/28 valid, but the model copies `"date": null` and drops days (probe:
-   "Monday" blank 2/2 vs right 2/2 with a plain greeting). Next: probe
-   history that shows the format WITHOUT nulls: built as
-   LLM_HISTORY_FORMAT=known (uncommitted; default still "json"). Probe:
-   `uv run python scripts/eval/history_probe.py` (15 requests, ~2 min,
-   compares plain/json/known on validity and dates), then set the winner
-   as default and do one full run. Fallback: plain history
-   + the json_validate_failed retry (right details, ~0.5 s on ~1 in 4 turns).
-   Latency with JSON: p50 ~1114 ms, p95 ~1405 ms.
-1. (Superseded by 0.) After the Groq daily reset: one full scripted run (`uv run python
-   scripts/run_eval.py`, ~9 cents of Deepgram). Look at: booking details
-   accuracy, replies ok/missing/invalid, turn latency (was p50 ~990 ms before
-   B2), and that the pause-filter fix holds (TTS first byte -> page ~0 ms).
-   If good, commit B2 (+ the D-018 opening-silence fix).
-   The first B2 design (a hidden `<facts>` line) failed: 4/29 replies wrote it.
+1. **B2 + D-022 are built, tested (270 pass) and NOT committed.** One full
+   scripted run decides the commit (`uv run python scripts/run_eval.py`,
+   ~30 Groq requests, ~9 cents of Deepgram). First check Groq with ONE
+   full-size request (see watch item 7). Look for: no apology turns from
+   JSON rejections (`plain_fallbacks` in the server log), booking details
+   right on JSON turns, no rate-limit WARNING from the runner, latency vs
+   p50 1094 / p95 1436 ms. If good, commit B2 + D-022 + the D-018 fix together.
+   Where B2 stands (2026-12-16, details in D-021):
+   - reply = Groq json_schema (strict); earlier replies shown as JSON
+     (probe: json 14/15 accepted vs plain 11/15; "known" dropped);
+   - Groq still rejects 0-25% of first tries per run despite its docs;
+     a rejected reply is now asked again in PLAIN text (always answers);
+   - last full run (before the fallback): day 6/6, time 4/5, name 3/6
+     (names misheard by Deepgram), 4 apology turns from rejections.
+   D-022: on a rate limit the agent says "a little slow" (wait <= 60 s) or
+   says goodbye and ends the call (> 60 s, or 3 in a row).
 2. B3: tell the model what code knows / still needs; drop "can't see calendar".
 3. B4: read-back and the booking write, in code (THREAT T-002).
 4. B5: booking completion rate on the scripted set.
