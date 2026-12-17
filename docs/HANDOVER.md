@@ -95,7 +95,17 @@ its first sentence while the rest is written (~50-100 ms at p50).
 ## Next
 1. (Done 2026-12-17, D-023: code fills a day the model left blank from the
    caller's own clear day word; day 6/6 in the last run.)
-2. B3, rest: tell the model what code knows / still needs; drop "can't see calendar".
+2. B3, rest (D-024): BUILT 2026-12-17, NOT COMMITTED (uncommitted files:
+   notes.py, test_notes.py, session/config/prompts, run_eval.py, score.py,
+   tests, DECISIONS D-024, THREAT T-002 note). Each request ends with code's
+   "clinic system note": known, still needed, free times; never the name.
+   325 tests pass, 15 breakages caught. Waiting on ONE full scripted run
+   (Groq was at 14 requests left; resets ~2026-12-18 10:00 IST). First
+   check the allowance with one full-size request. Look for: 0 replies
+   flagged booked/confirmed; every offered time free in the calendar (the
+   runner now prints each agent reply; book-simple's Thursday 10:00 is a
+   seeded taken slot); details still ~day 6/6; latency no worse (~100 more
+   input tokens a turn). Then commit, or fix what the run shows.
 3. B4: read-back and the booking write, in code (THREAT T-002).
 4. B5: booking completion rate on the scripted set.
 5. Live checks of items 3 and 4 above (~2 cents).
