@@ -2,8 +2,9 @@
 
 Aura-2 pauses 300-500 ms at a comma and 640-700 ms between sentences, and
 opens every reply with ~250 ms of silence. Speech is never held back here:
-only silence waits, to see whether more silence (dropped) or speech
-(the kept tail goes out first) comes next.
+only silence inside a reply waits, to see whether more silence (dropped)
+or speech (the kept tail goes out first) comes next. Opening silence is
+sent at once, up to its cap.
 """
 
 from array import array
@@ -25,6 +26,7 @@ class PauseCapper:
         self._held = bytearray()                 # silence not yet sent
         self._head_left = self._head
         self._voiced = False                     # has this reply's speech started?
+        self._lead_sent = 0                      # opening silence already sent
         self.trimmed_bytes = 0
         self.lead_trimmed_bytes = 0
 
@@ -37,6 +39,7 @@ class PauseCapper:
         self._held.clear()
         self._head_left = self._head
         self._voiced = False
+        self._lead_sent = 0
 
     def feed(self, pcm: bytes) -> bytes:
         if not self.enabled:
@@ -61,23 +64,27 @@ class PauseCapper:
             self._head_left = self._head
             self._voiced = True
             return out
-        if not self._voiced:  # the reply's opening silence
-            self._held += window
-            self._drop_front(self._lead, lead=True)
-            return b""
+        if not self._voiced:
+            # The reply's opening silence: send what we keep AT ONCE (holding
+            # it delayed the first byte to the page by ~250 ms, D-018), and
+            # drop any beyond the cap as it comes.
+            out = window[:max(0, self._lead - self._lead_sent)]
+            self._lead_sent += len(out)
+            extra = len(window) - len(out)
+            self.trimmed_bytes += extra
+            self.lead_trimmed_bytes += extra
+            return out
         head = window[:self._head_left]
         self._head_left -= len(head)
         self._held += window[len(head):]
-        self._drop_front(self._tail, lead=False)
+        self._drop_front(self._tail)
         return head
 
-    def _drop_front(self, keep: int, lead: bool) -> None:
+    def _drop_front(self, keep: int) -> None:
         extra = len(self._held) - keep
         if extra > 0:
             del self._held[:extra]
             self.trimmed_bytes += extra
-            if lead:
-                self.lead_trimmed_bytes += extra
 
     @property
     def trimmed_ms(self) -> float:

@@ -23,7 +23,14 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
 class LlmError(Exception):
-    """The reply failed: refused, rate limited, timed out or broke mid-stream."""
+    """The reply failed: refused, rate limited, timed out or broke mid-stream.
+    code: Groq's error code when it gave one (e.g. "json_validate_failed")."""
+
+    def __init__(self, message: str, code: str | None = None,
+                 retry_after_s: float | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retry_after_s = retry_after_s  # Groq's wait, for rate limits (D-022)
 
 
 class GroqChat:
@@ -38,6 +45,7 @@ class GroqChat:
         temperature: float = 0.3,
         reasoning_effort: str | None = "none",
         timeout_s: float = 3.0,
+        response_format: dict | None = None,
     ) -> None:
         # The client is shared by every call in the process so requests
         # reuse one TLS connection instead of a new handshake each turn.
@@ -48,13 +56,15 @@ class GroqChat:
         self._max_tokens = max_tokens
         self._temperature = temperature
         self._reasoning_effort = reasoning_effort
+        self._response_format = response_format  # enforced JSON reply (D-021)
         # read timeout = longest silence allowed between bytes, so it covers
         # both "no first token" and "stalled mid-reply".
         self._timeout = httpx.Timeout(timeout_s)
         self.last_usage: dict | None = None
         self.remaining_tokens: str | None = None  # tokens/min left (rate limit)
 
-    async def stream(self, messages: list[dict]) -> AsyncIterator[str]:
+    async def stream(self, messages: list[dict], plain: bool = False) -> AsyncIterator[str]:
+        """plain=True: no reply format, so Groq has nothing to reject (D-021 fallback)."""
         body = {
             "model": self.model,
             "messages": messages,
@@ -64,6 +74,8 @@ class GroqChat:
         }
         if self._reasoning_effort:
             body["reasoning_effort"] = self._reasoning_effort
+        if self._response_format and not plain:
+            body["response_format"] = self._response_format
         headers = {"Authorization": f"Bearer {self._api_key.get_secret_value()}"}
         self.last_usage = None
 
@@ -74,8 +86,15 @@ class GroqChat:
                 self.remaining_tokens = response.headers.get("x-ratelimit-remaining-tokens")
                 if response.status_code != 200:
                     retry = response.headers.get("retry-after")
+                    limited = response.status_code == 429
+                    try:
+                        wait = float(retry) if retry else None
+                    except ValueError:
+                        wait = None
                     raise LlmError(
-                        f"groq HTTP {response.status_code}" + (f", retry after {retry}s" if retry else "")
+                        f"groq HTTP {response.status_code}" + (f", retry after {retry}s" if retry else ""),
+                        code="rate_limited" if limited else None,
+                        retry_after_s=wait if limited else None,
                     )
                 async for line in response.aiter_lines():
                     if not line.startswith("data: "):
@@ -85,7 +104,11 @@ class GroqChat:
                         return
                     chunk = json.loads(payload)
                     if "error" in chunk:
-                        raise LlmError(f"groq error mid-stream: {chunk['error'].get('type', '?')}")
+                        # Type and code only: failed_generation holds the model's words.
+                        err = chunk["error"]
+                        code = err.get("code")
+                        raise LlmError(f"groq error mid-stream: {err.get('type', '?')} {code or ''}".strip(),
+                                       code=code)
                     usage = chunk.get("x_groq", {}).get("usage") or chunk.get("usage")
                     if usage:
                         self.last_usage = usage

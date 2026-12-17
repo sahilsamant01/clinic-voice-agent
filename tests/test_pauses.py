@@ -124,3 +124,26 @@ def test_zero_turns_it_off():
     audio = quiet(300) + loud(100) + quiet(900) + loud(100)
     assert run(c, audio) == audio
     assert c.summary() == {"trimmed_ms": 0, "lead_trimmed_ms": 0}
+
+
+def test_opening_silence_within_the_cap_goes_out_at_once():
+    # Held silence delayed the first byte to the page by ~250 ms (B2 run):
+    # opening silence we keep must not wait for the speech after it.
+    c = capper(max_lead_ms=400)
+    assert c.feed(quiet(100)) == quiet(100)
+    assert c.feed(quiet(200) + loud(40)) == quiet(200) + loud(40)
+    assert c.lead_trimmed_ms == 0
+
+
+def test_opening_silence_beyond_the_cap_is_dropped_as_it_comes():
+    c = capper(max_lead_ms=60)
+    assert c.feed(quiet(100)) == quiet(60)
+    assert c.feed(quiet(200)) == b""
+    assert c.lead_trimmed_ms == pytest.approx(240)
+
+
+def test_each_reply_gets_its_own_opening_allowance():
+    c = capper(max_lead_ms=60)
+    run(c, quiet(60) + loud(100))
+    c.start_reply()
+    assert run(c, quiet(60) + loud(100)) == quiet(60) + loud(100)

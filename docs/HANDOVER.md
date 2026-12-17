@@ -1,7 +1,7 @@
 # HANDOVER
 
-Read this first, with BUILD_PROMPT.md and CONSTRAINTS.md. Updated 2026-12-14
-(booking: B1 calendar committed; B2 built but NOT committed and not yet measured).
+Read this first, with BUILD_PROMPT.md and CONSTRAINTS.md. Updated 2026-12-17
+(booking: B1 calendar and B2 booking details (shadow mode) committed; D-022 rate limits committed).
 
 ## Where it stands
 A browser voice loop built by hand, no managed voice platform. The caller
@@ -9,9 +9,11 @@ speaks; the speech is transcribed live; a turn is detected; the LLM writes a
 reply (often before the turn is over, on a hidden start); it is spoken
 sentence by sentence; the caller can interrupt. Latency is logged on every
 turn. **No booking is made yet**: the agent only talks about appointments and
-never claims to book. A calendar exists (B1, D-020) and, uncommitted, each
-reply now carries the booking details as enforced JSON that code checks in
-shadow mode (B2, D-021): nothing the caller hears changes yet.
+never claims to book. A calendar exists (B1, D-020), and each reply carries
+the booking details as enforced JSON that code checks in shadow mode (B2,
+D-021): nothing the caller hears changes yet. A JSON reply Groq rejects is
+asked again as plain text. On a Groq rate limit the agent says it is slow,
+or says goodbye and ends the call (D-022).
 
 Pipeline, one call = one WebSocket (`/ws/audio`):
 
@@ -50,6 +52,10 @@ turn then waits the full 1000 ms finalize timeout.
 Where the time goes (p50): silence wait ~520 ms, hidden reply hides most of
 the LLM, TTS first byte ~350 ms after the first sentence.
 
+With B2's JSON replies (scripted, 2026-12-16/17): p50 1037-1094 ms, p95
+1436-1693 ms. A JSON reply arrives in one piece, so speech can't start on
+its first sentence while the rest is written (~50-100 ms at p50).
+
 ## Decisions to know (docs/DECISIONS.md)
 - D-003/7/8/14: own VAD decides turns; ask Deepgram for final text at 100 ms.
 - D-009: Groq, own SSE client. D-017: empty reply -> ask once more.
@@ -87,23 +93,12 @@ the LLM, TTS first byte ~350 ms after the first sentence.
    Probe says similar speed for short replies; the B2 run must confirm.
 
 ## Next
-1. **B2 + D-022 are built, tested (270 pass) and NOT committed.** One full
-   scripted run decides the commit (`uv run python scripts/run_eval.py`,
-   ~30 Groq requests, ~9 cents of Deepgram). First check Groq with ONE
-   full-size request (see watch item 7). Look for: no apology turns from
-   JSON rejections (`plain_fallbacks` in the server log), booking details
-   right on JSON turns, no rate-limit WARNING from the runner, latency vs
-   p50 1094 / p95 1436 ms. If good, commit B2 + D-022 + the D-018 fix together.
-   Where B2 stands (2026-12-16, details in D-021):
-   - reply = Groq json_schema (strict); earlier replies shown as JSON
-     (probe: json 14/15 accepted vs plain 11/15; "known" dropped);
-   - Groq still rejects 0-25% of first tries per run despite its docs;
-     a rejected reply is now asked again in PLAIN text (always answers);
-   - last full run (before the fallback): day 6/6, time 4/5, name 3/6
-     (names misheard by Deepgram), 4 apology turns from rejections.
-   D-022: on a rate limit the agent says "a little slow" (wait <= 60 s) or
-   says goodbye and ends the call (> 60 s, or 3 in a row).
-2. B3: tell the model what code knows / still needs; drop "can't see calendar".
+1. B3, first part: the model leaves the day null too often (day right
+   4/6, 6/6, 3/6 over three runs; D-021). Resolve plain weekday words
+   ("Friday", "tomorrow") in code against the 14-day list; use the model's
+   date only when code can't. Plan first; one full run after (~30 Groq
+   requests, ~9 cents; check Groq with one full-size request first).
+2. B3, rest: tell the model what code knows / still needs; drop "can't see calendar".
 3. B4: read-back and the booking write, in code (THREAT T-002).
 4. B5: booking completion rate on the scripted set.
 5. Live checks of items 3 and 4 above (~2 cents).

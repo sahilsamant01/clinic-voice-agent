@@ -158,9 +158,17 @@ startBtn.onclick = async () => {
         }
       } else if (msg.type === "error") {
         setStatus(`error: ${msg.message}`);
+      } else if (msg.type === "call_ended") {
+        // The agent hung up after its goodbye (D-022); the server closes next.
+        stopBtn.disabled = true;
       }
     };
-    ws.onclose = (e) => { setStatus(`closed (${e.code} ${e.reason}) after ${framesSent} frames`); cleanup(); };
+    ws.onclose = (e) => {
+      setStatus(e.reason === "service busy"
+        ? "call ended by the agent: the service is busy, try again in a few minutes"
+        : `closed (${e.code} ${e.reason}) after ${framesSent} frames`);
+      cleanup();
+    };
 
     ws.send(JSON.stringify({ type: "start", sample_rate: ctx.sampleRate, encoding: "linear16" }));
 

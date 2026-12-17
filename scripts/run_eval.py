@@ -35,8 +35,10 @@ sys.path.insert(0, str(ROOT / "scripts/eval"))
 
 from make_audio import SCRIPT, audio_path  # noqa: E402
 from sim_page import SimPage  # noqa: E402
+from score import rate_limit_warning, score_call, summarise  # noqa: E402
 
 from clinic_voice.bargein import words  # noqa: E402
+from clinic_voice.booking import clinic_now  # noqa: E402
 from clinic_voice.latency_report import load, report  # noqa: E402
 
 PORT = 8001
@@ -160,7 +162,11 @@ async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str]]:
 
 
 def start_server(log_path: pathlib.Path) -> subprocess.Popen:
-    env = {**os.environ, "LATENCY_LOG_PATH": str(log_path)}
+    env = {**os.environ, "LATENCY_LOG_PATH": str(log_path),
+           # D-021: the server writes each call's final booking details here
+           # (made-up callers only), against a fresh calendar of its own.
+           "EVAL_STATE_PATH": str(log_path.with_suffix(".state.jsonl")),
+           "BOOKINGS_PATH": str(log_path.with_suffix(".bookings.db"))}
     server_log = open(log_path.with_suffix(".server.log"), "w")  # lengths only, never words
     server = subprocess.Popen(
         ["uv", "run", "uvicorn", "clinic_voice.app:app", "--port", str(PORT)],
@@ -187,6 +193,9 @@ async def main() -> None:
     log_path = ROOT / "logs" / f"eval-{time.strftime('%Y%m%dT%H%M%S')}.jsonl"
     log_path.parent.mkdir(exist_ok=True)
     server = start_server(log_path)
+    state_path = log_path.with_suffix(".state.jsonl")
+    today = clinic_now().date()
+    scores = []
     try:
         for spec in script["calls"]:
             print(f"\n== {spec['name']} ({spec['voice']})")
@@ -194,12 +203,22 @@ async def main() -> None:
                 mark = "  " if words(said) == words(heard) else "~ "  # punctuation ignored
                 print(f"   {mark}said: {said!r:52} heard: {heard!r}")
             await asyncio.sleep(1.0)
+            rows = state_path.read_text().splitlines() if state_path.exists() else []
+            state = json.loads(rows[-1]) if len(rows) == len(scores) + 1 else None  # this call's row
+            score = score_call(spec.get("expect", {}), state, today)
+            scores.append(score)
+            got = {k: state.get(k) for k in ("name", "date", "time", "check")} if state else None
+            print(f"   booking: expected {spec.get('expect')}  got {got}  facts {state and state['facts']}  "
+                  f"{'OK' if all(score.values()) else 'WRONG: ' + ', '.join(k for k, v in score.items() if not v)}")
     finally:
         server.terminate()
         server.wait(timeout=10)
+    print(f"\nbooking details (D-021, shadow mode): {summarise(scores)}")
     print(f"\nlatency log: {log_path.relative_to(ROOT)}")
     print(report(load(log_path)))
     print("(simulated page: a real browser adds ~20 ms before sound; numbers are best case)")
+    if warning := rate_limit_warning(log_path.with_suffix(".server.log").read_text()):
+        print(f"\n{warning}")
 
 
 if __name__ == "__main__":

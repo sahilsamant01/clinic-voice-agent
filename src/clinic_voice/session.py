@@ -58,7 +58,12 @@ from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError
 from clinic_voice.pauses import PauseCapper
-from clinic_voice.prompts import FALLBACK_REPLY, GO_AHEAD, GREETING, SYSTEM_PROMPT
+from clinic_voice.appointments import Appointments
+from clinic_voice.booking import BookingState, clinic_now, offered_days
+from clinic_voice.facts import Facts, plain_messages, read_reply
+from clinic_voice.prompts import (
+    BUSY_GOODBYE, FALLBACK_REPLY, GO_AHEAD, GREETING, RATE_LIMITED_REPLY, SYSTEM_PROMPT, system_prompt,
+)
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
 from clinic_voice.tts import Flushed, TtsError
@@ -182,6 +187,22 @@ class WaitingTurn:
     finals_before: int = 0  # finals received when the turn ended (timeout diagnosis)
 
 
+
+# D-022: a wait longer than this means a daily cap, not a per-minute one.
+LONG_RATE_LIMIT_S = 60
+RATE_LIMITS_IN_ROW_TO_HANG_UP = 3
+
+
+def failure_line(error: LlmError, in_row: int) -> tuple[str, bool]:
+    """What to say when the reply failed, and whether to end the call.
+    in_row counts this failure if it is a rate limit."""
+    if error.code != "rate_limited":
+        return FALLBACK_REPLY, False
+    if (error.retry_after_s or 0) > LONG_RATE_LIMIT_S or in_row >= RATE_LIMITS_IN_ROW_TO_HANG_UP:
+        return BUSY_GOODBYE, True
+    return RATE_LIMITED_REPLY, False
+
+
 class CallSession:
     def __init__(
         self,
@@ -192,8 +213,15 @@ class CallSession:
         llm: LlmClient,
         latency: LatencyLog,
         tts: TtsClient | None = None,
+        appointments: Appointments | None = None,
     ) -> None:
         self.ws = ws
+        self.appointments = appointments
+        # Booking, shadow mode (D-021): filled from each JSON reply's details.
+        self.booking = BookingState()
+        today = clinic_now().date()
+        self.days = set(offered_days(today))
+        self.system = system_prompt(today)
         self.settings = settings
         self.stt = stt
         self.vad = vad
@@ -247,6 +275,13 @@ class CallSession:
         self.barge_context: dict[int, str] = {}  # caller turn -> what the agent was saying
         self.barge_ins = 0
         self.empty_retries = 0
+        self.plain_fallbacks = 0  # JSON replies Groq rejected, asked again in plain text (D-021)
+        self.rate_limits = 0           # replies Groq refused with a rate limit (D-022)
+        self.rate_limits_in_row = 0
+        self.ending: int | None = None  # the turn of the busy goodbye: no more replies
+        self.goodbye_played = asyncio.Event()
+        self.hang_up = asyncio.Event()  # set: end the call (D-022)
+        self.hang_up_task: asyncio.Task | None = None
         self.pauses = PauseCapper(EXPECTED_SAMPLE_RATE, settings.tts_max_pause_ms, settings.tts_max_lead_ms)
         self.pause_turn: int | None = None  # the reply the pause filter is working on
         self.mic_live = asyncio.Event()  # enough caller audio has arrived to greet (D-016)
@@ -297,13 +332,17 @@ class CallSession:
             # (caller pressed stop or hung up). If the transcript loop ends
             # first, Deepgram failed mid-call: stop now, don't keep taking
             # audio nobody is transcribing.
-            done, _ = await asyncio.wait({audio, transcripts}, return_when=asyncio.FIRST_COMPLETED)
-            if transcripts in done:
+            hang = asyncio.create_task(self.hang_up.wait())
+            done, _ = await asyncio.wait({audio, transcripts, hang}, return_when=asyncio.FIRST_COMPLETED)
+            if hang in done:
+                pass  # the agent ended the call (D-022): no last words to wait for
+            elif transcripts in done:
                 transcripts.result()  # re-raises SttError if Deepgram dropped
                 raise SttError("deepgram closed the stream early")
-            audio.result()            # re-raises anything unexpected (or SttError from send)
-            await self.stt.finish()   # "no more audio": Deepgram flushes last words
-            await asyncio.wait_for(transcripts, FLUSH_TIMEOUT_S)
+            else:
+                audio.result()            # re-raises anything unexpected (or SttError from send)
+                await self.stt.finish()   # "no more audio": Deepgram flushes last words
+                await asyncio.wait_for(transcripts, FLUSH_TIMEOUT_S)
         except SttError as e:
             log.error("stt failed mid-call: %s", e)
             self.close_code, self.close_reason = CLOSE_INTERNAL_ERROR, "speech service unavailable"
@@ -313,7 +352,9 @@ class CallSession:
         finally:
             # Whatever happened: stop both loops and any turn timeout, close
             # Deepgram (stops billing), finish the WAV header, log the numbers.
-            pending = [audio, transcripts]
+            pending = [audio, transcripts, hang]
+            if self.hang_up_task:
+                pending.append(self.hang_up_task)
             if self.waiting and self.waiting.timeout:
                 pending.append(self.waiting.timeout)
             if self.reply_task:
@@ -335,15 +376,32 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "barge_ins=%d rejected=%s empty_retries=%d pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d rate_limits=%d pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.barge_ins, self.rejected, self.empty_retries, self.pauses.summary(), self.speech_during_playback, self.guesses,
+                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.rate_limits, self.pauses.summary(), self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
+            self._write_eval_state()
 
         if not self.client_gone:
             await self.ws.close(code=self.close_code, reason=self.close_reason)
+
+    def _write_eval_state(self) -> None:
+        """Scripted eval only (EVAL_STATE_PATH set, D-021): the final checklist,
+        details included, so the runner can score it. Eval callers are made up;
+        normal calls never write this."""
+        path = self.settings.eval_state_path
+        if not path:
+            return
+        b = self.booking
+        row = {"call_id": self.call_id, "name": b.name,
+               "date": b.date.isoformat() if b.date else None,
+               "time": b.time.strftime("%H:%M") if b.time else None,
+               "check": b.last_check, "facts": b.facts}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as f:
+            f.write(json.dumps(row) + "\n")
 
     # --- audio in ---------------------------------------------------------
 
@@ -479,6 +537,9 @@ class CallSession:
             log.info("turn %d interrupted the agent; echo_score=%.2f",
                      turn.number, echo_score(text, self.barge_context.pop(turn.number)))
         await self._send({"type": "turn", "turn": turn.number, "text": text})
+        if self.ending is not None:
+            self._drop_guess()  # saying goodbye: nothing more goes to Groq (D-022)
+            return
         guess, self.guess = self.guess, None
         if self.settings.echo_guard and self.pending_stop and self.pending_stop[1] == turn.number and text.strip():
             # The page hasn't said yet how much of the agent was heard. The
@@ -511,7 +572,7 @@ class CallSession:
         (D-015). Live (interim) text is never used: it arrives too late to
         be complete (D-013 follow-up)."""
         pause_s = self.detector.pause_started_s
-        if (not self.settings.speculative_start or self.guess or self.waiting or self.suspect or self.ignored_turns or self.pending_stop
+        if (not self.settings.speculative_start or self.ending is not None or self.guess or self.waiting or self.suspect or self.ignored_turns or self.pending_stop
                 or pause_s is None or not self._covered(pause_s)):
             return
         guess_text = " ".join(self.final_texts).strip()
@@ -520,8 +581,9 @@ class CallSession:
         # Same window as a normal reply: the last 2N-1 entries ending with the
         # caller. (Slicing history by 2N-2 first broke at N=1: [-0:] is ALL.)
         with_caller = [*self.history, {"role": "user", "content": guess_text}]
-        messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                    *for_model(with_caller[-(2 * self.settings.llm_history_turns - 1):])]
+        messages = [{"role": "system", "content": self.system},
+                    *for_model(with_caller[-(2 * self.settings.llm_history_turns - 1):],
+                               style=self._history_style())]
         gate = asyncio.Event()
         n = self.turn_number
         self.guess = Guess(n, words(guess_text), gate,
@@ -558,29 +620,67 @@ class CallSession:
             # Last N caller turns and the replies between them; always starts
             # with a caller message (2N-1 entries, since history ends on the caller).
             recent = self.history[-(2 * self.settings.llm_history_turns - 1):]
-            messages = [{"role": "system", "content": SYSTEM_PROMPT}, *for_model(recent)]
+            messages = [{"role": "system", "content": self.system},
+                        *for_model(recent, style=self._history_style())]
         parts: list[str] = []
         unspoken = ""          # reply text not yet sent to speech
         spoke_first = False
+        facts, facts_status = Facts(), "missing"
+
+        async def show(piece: str) -> None:
+            """A piece of the spoken reply (the booking details never get here)."""
+            nonlocal unspoken, spoke_first
+            if not parts:
+                first_at = time.monotonic()
+                if gate:
+                    await gate.wait()  # hidden until adopted
+                # When the token really came: for an adopted guess, that
+                # is before the turn ended. That gap is the gain.
+                self.latency.mark(self.call_id, number, Event.LLM_FIRST_TOKEN, at=first_at)
+            parts.append(piece)
+            await self._send({"type": "reply_delta", "turn": number, "text": piece})
+            unspoken += piece
+            if not spoke_first and (split := first_sentence(unspoken)):
+                # Speak sentence 1 now, while the LLM writes the rest.
+                sentence, unspoken = split
+                spoke_first = True
+                self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
+                await self._say(number, sentence)
+
         try:
+            plain = False  # the fallback request: no reply format (D-021)
             for attempt in (1, 2):
-                async for piece in self.llm.stream(messages):
-                    if not parts:
-                        first_at = time.monotonic()
-                        if gate:
-                            await gate.wait()  # hidden until adopted
-                        # When the token really came: for an adopted guess, that
-                        # is before the turn ended. That gap is the gain.
-                        self.latency.mark(self.call_id, number, Event.LLM_FIRST_TOKEN, at=first_at)
-                    parts.append(piece)
-                    await self._send({"type": "reply_delta", "turn": number, "text": piece})
-                    unspoken += piece
-                    if not spoke_first and (split := first_sentence(unspoken)):
-                        # Speak sentence 1 now, while the LLM writes the rest.
-                        sentence, unspoken = split
-                        spoke_first = True
-                        self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
-                        await self._say(number, sentence)
+                # A JSON reply (D-021) comes from Groq in one piece: read it
+                # whole, speak only "answer". Plain text still streams.
+                raw, as_json = "", None
+                try:
+                    async for piece in self.llm.stream(messages, plain=plain):
+                        raw += piece
+                        if as_json is None and raw.strip():
+                            as_json = raw.lstrip().startswith("{")
+                            if not as_json:
+                                await show(raw)
+                        elif as_json is False:
+                            await show(piece)
+                except LlmError as e:
+                    # Groq rejects 0-25% of JSON replies per run even in
+                    # strict mode (D-021). Ask again as plain text: nothing
+                    # for Groq to check, so the caller always gets an answer;
+                    # this turn adds no details (earlier ones are kept).
+                    if e.code != "json_validate_failed" or attempt == 2 or parts:
+                        raise
+                    self.plain_fallbacks += 1
+                    self.booking.count("invalid")
+                    log.warning("turn %d: Groq rejected the JSON; asking again in plain text", number)
+                    messages, plain = plain_messages(messages, SYSTEM_PROMPT), True
+                    continue
+                if as_json:
+                    answer, facts, facts_status = read_reply(raw, self.days)
+                    if answer:
+                        await show(answer)
+                else:
+                    # A plain fallback was asked for plain text: not "missing".
+                    facts, facts_status = Facts(), "fallback" if plain else "missing"
                 if "".join(parts).strip() or attempt == 2:
                     break
                 # Empty reply (seen live, cause unknown): ask once more before
@@ -591,9 +691,17 @@ class CallSession:
             if gate:
                 await gate.wait()  # a failed guess speaks only if adopted
             log.error("turn %d: reply failed: %s", number, e)
-            self._add_reply(number, FALLBACK_REPLY)
-            await self._send({"type": "reply_error", "turn": number, "text": FALLBACK_REPLY})
-            await self._say(number, FALLBACK_REPLY)
+            if e.code == "rate_limited":
+                self.rate_limits += 1
+                self.rate_limits_in_row += 1
+            text, end_call = failure_line(e, self.rate_limits_in_row)
+            if end_call:
+                self.ending = number  # from now on nothing goes to Groq
+            self._add_reply(number, text)
+            await self._send({"type": "reply_error", "turn": number, "text": text})
+            await self._say(number, text)
+            if end_call:
+                self.hang_up_task = asyncio.create_task(self._hang_up_after_goodbye())
             return
         except asyncio.CancelledError:
             if gate and not gate.is_set():
@@ -620,7 +728,9 @@ class CallSession:
             reply = FALLBACK_REPLY
             self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
             await self._say(number, reply)
-        self._add_reply(number, reply)
+        self.rate_limits_in_row = 0
+        self._take_facts(number, facts, facts_status)
+        self._add_reply(number, reply)  # after: it records what code knows now
         usage = self.llm.last_usage or {}
         log.info(
             "turn %d reply %d chars, tokens in=%s out=%s, tpm_remaining=%s",
@@ -628,6 +738,19 @@ class CallSession:
             self.llm.remaining_tokens,
         )
         await self._send({"type": "reply_done", "turn": number, "text": reply})
+
+    def _take_facts(self, number: int, facts: Facts, status: str) -> None:
+        """Shadow mode (D-021): fill the checklist from the reply's details and
+        check the slot against the calendar. Changes nothing the caller hears."""
+        if status != "fallback":  # the rejection was already counted as invalid
+            self.booking.count(status)
+        self.booking.merge(facts)
+        slot = self.booking.slot()
+        if slot and self.appointments:
+            self.booking.last_check = self.appointments.check(slot, clinic_now()) or "free"
+        b = self.booking.summary()  # booleans and codes only, never the details
+        log.info("turn %d facts %s; known name=%s date=%s time=%s check=%s",
+                 number, status, b["name"], b["date"], b["time"], b["check"])
 
     # --- speech out (D-010) ------------------------------------------------
 
@@ -640,9 +763,15 @@ class CallSession:
             log.error("tts connect failed, replies will be text only: %s", e)
             self.tts = None
 
+    def _history_style(self) -> str:
+        """Plain replies always get plain history (D-021)."""
+        return self.settings.llm_history_format if self.settings.llm_json_reply else "plain"
+
     def _add_reply(self, number: int, text: str) -> None:
         self.reply_index[number] = len(self.history)
-        self.history.append({"role": "assistant", "content": text})
+        # details: what code knew when this reply was made, so the model sees
+        # its earlier replies as the JSON it is asked to write (D-021).
+        self.history.append({"role": "assistant", "content": text, "details": self.booking.fields()})
 
     async def _go_ahead(self, number: int) -> None:
         self.untimed_turns.add(number)
@@ -846,7 +975,19 @@ class CallSession:
         if self.reply_after_stop:
             await self._release_reply()
 
+    async def _hang_up_after_goodbye(self) -> None:
+        """End the call once the busy goodbye has played (D-022)."""
+        try:
+            await asyncio.wait_for(self.goodbye_played.wait(), self.settings.hang_up_wait_ms / 1000)
+        except TimeoutError:
+            log.warning("turn %d: no playback report for the goodbye; ending anyway", self.ending)
+        await self._send({"type": "call_ended", "reason": "busy"})
+        self.close_reason = "service busy"
+        self.hang_up.set()
+
     def _on_playback_ended(self, number) -> None:
+        if self.ending is not None and number == self.ending:
+            self.goodbye_played.set()
         # Ignore a late "finished" for an older turn while newer audio plays.
         if isinstance(number, int) and self.last_audio_turn is not None and number < self.last_audio_turn:
             return

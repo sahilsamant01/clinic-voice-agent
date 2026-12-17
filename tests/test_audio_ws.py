@@ -150,9 +150,14 @@ class FakeLlm:
 
     model = "fake-model"
 
-    def __init__(self, pieces=("Sure, ", "what time?"), error=None, delay_s=0.0, empty_first=0):
+    def __init__(self, pieces=("Sure, ", "what time?"), error=None, delay_s=0.0, empty_first=0,
+                 json_reject_first=0, errors_by_call=(), plain_pieces=None):
         self.pieces = list(pieces)
         self.empty_first = empty_first  # this many requests answer with nothing
+        self.json_reject_first = json_reject_first  # this many JSON requests fail Groq's check
+        self.plain_pieces = plain_pieces  # what plain (fallback) requests answer; None: `pieces`
+        self.plain: list[bool] = []       # per request: sent without the reply format?
+        self.errors_by_call = list(errors_by_call)  # request i raises errors_by_call[i] (None: answers)
         self.error = error
         self.delay_s = delay_s
         self.calls: list[list[dict]] = []   # the messages of each request
@@ -160,17 +165,24 @@ class FakeLlm:
         self.last_usage = {"prompt_tokens": 50, "completion_tokens": 4}
         self.remaining_tokens = "7900"
 
-    async def stream(self, messages):
+    async def stream(self, messages, plain=False):
         self.calls.append(messages)
+        self.plain.append(plain)
         if len(self.calls) <= self.empty_first:
             return
+        i = len(self.calls) - 1
+        if i < len(self.errors_by_call) and self.errors_by_call[i] is not None:
+            raise self.errors_by_call[i]
+        if not plain and self.plain.count(False) <= self.json_reject_first:
+            raise LlmError("groq error mid-stream: json_validate_failed", code="json_validate_failed")
         try:
-            for piece in self.pieces:
+            pieces = self.plain_pieces if plain and self.plain_pieces is not None else self.pieces
+            for piece in pieces:
                 if self.delay_s:
                     await asyncio.sleep(self.delay_s)
                 yield piece
             if self.error:
-                raise LlmError(self.error)
+                raise self.error if isinstance(self.error, LlmError) else LlmError(self.error)
         except asyncio.CancelledError:
             self.cancelled += 1
             raise
@@ -279,10 +291,14 @@ def client(tmp_path, monkeypatch, stt, vad, llm, tts, request):
     monkeypatch.setenv("FINALIZE_TIMEOUT_MS", "200")
     monkeypatch.setenv("GREET_AFTER_AUDIO_MS", "0")  # greet at once unless a test says otherwise
     monkeypatch.setenv("TTS_MAX_PAUSE_MS", "0")      # the fake voice is all "silence" to the pause filter
+    monkeypatch.setenv("BOOKINGS_PATH", str(tmp_path / "bookings.db"))
     monkeypatch.setenv("ECHO_GUARD", "false")        # barge-in tests expect the immediate stop (D-011)
+    monkeypatch.setenv("LLM_JSON_REPLY", "false")    # history tests expect plain replies (D-021)
     # Per-test settings: @pytest.mark.settings(early_finalize_ms=0)
     marker = request.node.get_closest_marker("settings")
     for name, value in (marker.kwargs if marker else {}).items():
+        if value == "EVAL_TMP":   # a path inside this test's tmp folder
+            value = tmp_path / "eval-state.jsonl"
         monkeypatch.setenv(name.upper(), str(value))
     get_settings.cache_clear()
     with TestClient(app) as c:
@@ -674,8 +690,9 @@ def test_reply_streams_to_page_after_turn(client, stt, vad, llm, tmp_path):
     assert msgs[-1] == {"type": "reply_done", "turn": 1, "text": "Sure, what time?"}
 
     [request] = llm["made"][0].calls
-    assert request == [
-        {"role": "system", "content": SYSTEM_PROMPT},
+    assert request[0]["role"] == "system"
+    assert request[0]["content"].startswith(SYSTEM_PROMPT) and "Reply as JSON" in request[0]["content"]  # D-021
+    assert request[1:] == [
         {"role": "assistant", "content": GREETING},  # the agent spoke first
         {"role": "user", "content": "Book me for Thursday."},
     ]
@@ -716,6 +733,7 @@ def test_reply_failure_sends_fixed_apology(client, stt, vad, llm, tmp_path):
     llm["kwargs"] = {"pieces": [], "error": "groq HTTP 429, retry after 7s"}
     msgs = one_turn(client, stt, vad, done="reply_error")
     assert msgs[-1] == {"type": "reply_error", "turn": 1, "text": FALLBACK_REPLY}
+    assert len(llm["made"][0].calls) == 1  # only a JSON rejection is asked again (D-021)
     assert "llm_first_token" not in [r["event"] for r in read_latency(tmp_path)]
 
 
@@ -1323,3 +1341,280 @@ def test_guard_replies_anyway_if_the_page_never_reports_the_stop(client, stt, va
         receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 1)
         assert hang_up(ws) == 1000
     assert "no playback_stopped from the page" in caplog.text
+
+
+# --- D-021: booking details in a JSON reply (shadow mode) ---
+
+def _a_weekday_soon():
+    from datetime import timedelta
+    from clinic_voice.booking import clinic_now
+    d = clinic_now().date() + timedelta(days=2)
+    while d.weekday() > 4:
+        d += timedelta(days=1)
+    return d
+
+
+def _facts_reply(day):
+    # Groq sends it in one piece; split here to show the session doesn't rely on that.
+    return ('  {"answer": "Sure, what time?", ', f'"date": "{day.isoformat()}", "name": "Priya Shah", ',
+            '"readback": null, "time": "08:00"}')
+
+
+def test_booking_details_are_never_spoken_shown_or_kept(client, stt, vad, llm, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _facts_reply(_a_weekday_soon())}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    msgs = one_turn_call(client, vad_probs=SPEECH_THEN_QUIET * 2, last_turn=2)
+    page = json.dumps(msgs)
+    assert "Sure, what time?" in [m.get("text") for m in msgs]
+    assert "Priya" not in page and "answer" not in page          # not on the page
+    assert not any("Priya" in t or "{" in t for t in tts["made"][0].spoken)  # not spoken
+    second = llm["made"][0].calls[1]
+    assert {"role": "assistant", "content": "Sure, what time?"} in second   # history: spoken words only
+    assert "turn 1 facts ok; known name=True date=True time=True check=outside_hours" in caplog.text
+    assert "Priya" not in caplog.text                             # logs: booleans, never words
+
+
+def test_reply_without_a_facts_line_is_counted_missing(client, stt, vad, llm, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "hello"}
+    one_turn_call(client)
+    assert "turn 1 facts missing" in caplog.text
+    assert "'facts': {'ok': 0, 'missing': 1, 'invalid': 0}" in caplog.text
+
+
+def test_eval_state_is_written_only_when_asked(client, stt, vad, llm, tts, tmp_path, monkeypatch):
+    # Default: no EVAL_STATE_PATH, nothing written anywhere.
+    llm["kwargs"] = {"pieces": _facts_reply(_a_weekday_soon())}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    one_turn_call(client)
+    assert not list(tmp_path.glob("**/eval-state*"))
+
+
+@pytest.mark.settings(eval_state_path="EVAL_TMP")
+def test_eval_state_holds_the_final_checklist(client, stt, vad, llm, tts, tmp_path):
+    day = _a_weekday_soon()
+    llm["kwargs"] = {"pieces": _facts_reply(day)}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    one_turn_call(client)
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["name"] == "Priya Shah" and row["date"] == day.isoformat() and row["time"] == "08:00"
+    assert row["check"] == "outside_hours" and row["facts"] == {"ok": 1, "missing": 0, "invalid": 0}
+
+
+def test_broken_json_reply_is_asked_again(client, stt, vad, llm, tts, caplog):
+    # e.g. cut off at the token limit: nothing to say, so the empty-reply
+    # retry (D-017) asks once more, then the fallback speaks.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": ('{"answer": "Sure, wh',)}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "hello"}
+    msgs = one_turn_call(client)
+    assert len(llm["made"][0].calls) == 2
+    assert msgs[-1]["text"] == FALLBACK_REPLY
+    assert "turn 1 facts invalid" in caplog.text
+
+
+@pytest.mark.settings(llm_json_reply=True)
+def test_earlier_replies_go_to_the_model_as_json(client, stt, vad, llm, tts):
+    day = _a_weekday_soon()
+    llm["kwargs"] = {"pieces": _facts_reply(day)}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    one_turn_call(client, vad_probs=SPEECH_THEN_QUIET * 2, last_turn=2)
+    first, second = llm["made"][0].calls[:2]
+    assert json.loads(first[1]["content"])["answer"] == GREETING          # the greeting, as JSON
+    reply = json.loads(next(m["content"] for m in second[2:] if m["role"] == "assistant"))
+    assert reply == {"answer": "Sure, what time?", "date": day.isoformat(), "name": "Priya Shah",
+                     "readback": None, "time": "08:00"}                   # with what code knew then
+
+
+@pytest.mark.settings(llm_json_reply=True, speculative_start=False)
+def test_rejected_json_reply_is_asked_again_in_plain_text(client, stt, vad, llm, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"json_reject_first": 1, "plain_pieces": ("Sure, which ", "day suits you?")}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Booking."}
+    msgs = one_turn_call(client)
+    fake = llm["made"][0]
+    assert fake.plain == [False, True]                      # JSON first, then plain
+    plain_request = fake.calls[1]
+    assert plain_request[0] == {"role": "system", "content": SYSTEM_PROMPT}   # rules only
+    assert plain_request[1] == {"role": "assistant", "content": GREETING}     # history as speech
+    assert msgs[-1]["text"] == "Sure, which day suits you?"  # spoken, no apology
+    assert [m["text"] for m in msgs if m["type"] == "reply_delta"] == ["Sure, which ", "day suits you?"]
+    assert "plain_fallbacks=1" in caplog.text
+    assert "'facts': {'ok': 0, 'missing': 0, 'invalid': 1}" in caplog.text  # the rejection only
+
+
+def test_empty_plain_retry_falls_back(client, stt, vad, llm, tts):
+    # The plain retry comes back empty: the apology, as for any empty reply.
+    llm["kwargs"] = {"json_reject_first": 1, "plain_pieces": ()}
+    msgs = one_turn(client, stt, vad)
+    assert llm["made"][0].plain == [False, True]
+    assert msgs[-1] == {"type": "reply_done", "turn": 1, "text": FALLBACK_REPLY}
+
+
+@pytest.mark.settings(llm_json_reply=False, llm_history_format="json")
+def test_plain_replies_always_get_plain_history(client, stt, vad, llm, tts):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "hello"}
+    one_turn_call(client)
+    assert llm["made"][0].calls[0][1] == {"role": "assistant", "content": GREETING}
+
+
+# --- D-022: honest lines on rate limits; a long wait ends the call ---
+
+def test_failure_line_is_chosen_by_error_and_wait():
+    from clinic_voice.session import failure_line
+    from clinic_voice.prompts import BUSY_GOODBYE, RATE_LIMITED_REPLY
+    limited = lambda wait: LlmError("groq HTTP 429", code="rate_limited", retry_after_s=wait)
+    assert failure_line(LlmError("groq timeout"), in_row=0) == (FALLBACK_REPLY, False)
+    assert failure_line(limited(7), in_row=1) == (RATE_LIMITED_REPLY, False)
+    assert failure_line(limited(None), in_row=1) == (RATE_LIMITED_REPLY, False)
+    assert failure_line(limited(60), in_row=2) == (RATE_LIMITED_REPLY, False)
+    assert failure_line(limited(61), in_row=1) == (BUSY_GOODBYE, True)
+    assert failure_line(limited(7), in_row=3) == (BUSY_GOODBYE, True)   # third in a row
+
+
+def test_short_rate_limit_gets_the_slow_line_and_the_call_goes_on(client, stt, vad, llm):
+    from clinic_voice.prompts import RATE_LIMITED_REPLY
+    llm["kwargs"] = {"pieces": [], "error": LlmError("groq HTTP 429", code="rate_limited", retry_after_s=7)}
+    msgs = one_turn(client, stt, vad, done="reply_error")   # one_turn asserts a normal 1000 hang-up
+    assert msgs[-1] == {"type": "reply_error", "turn": 1, "text": RATE_LIMITED_REPLY}
+    assert not any(m["type"] == "call_ended" for m in msgs)
+
+
+@pytest.mark.settings(hang_up_wait_ms=3000)
+def test_long_rate_limit_says_goodbye_then_ends_the_call(client, stt, vad, llm, caplog):
+    from clinic_voice.prompts import BUSY_GOODBYE
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": [], "error": LlmError("groq HTTP 429", code="rate_limited", retry_after_s=239)}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        msgs = receive_until(ws, lambda m: m["type"] == "reply_error")
+        assert msgs[-1]["text"] == BUSY_GOODBYE
+        stream_frames(ws, len(SPEECH_THEN_QUIET))          # the caller keeps talking
+        t0 = time.monotonic()
+        ws.send_text(json.dumps({"type": "playback_ended", "turn": 1}))
+        rest = []
+        with pytest.raises(WebSocketDisconnect) as closed:
+            while True:
+                rest.append(recv(ws))
+    assert time.monotonic() - t0 < 2                        # ended on the page's report, not the 3 s cap
+    assert {"type": "call_ended", "reason": "busy"} in rest
+    assert closed.value.code == 1000 and closed.value.reason == "service busy"
+    assert len(llm["made"][0].calls) == 1                   # nothing more sent to Groq
+    assert not any(m["type"] in ("reply_delta", "reply_error") for m in rest)
+    assert "rate_limits=1" in caplog.text
+
+
+@pytest.mark.settings(hang_up_wait_ms=300)
+def test_goodbye_ends_the_call_even_without_a_playback_report(client, stt, vad, llm):
+    llm["kwargs"] = {"pieces": [], "error": LlmError("groq HTTP 429", code="rate_limited", retry_after_s=239)}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            receive_until(ws, lambda m: False, limit=100)
+    assert closed.value.reason == "service busy"
+
+
+def _short_limit():
+    return LlmError("groq HTTP 429", code="rate_limited", retry_after_s=7)
+
+
+def _replies_for_turns(client, n):
+    """n caller turns; returns each turn's final reply text (reply_done or reply_error)."""
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET) * n)
+        msgs = receive_until(ws, lambda m: m["type"] in ("reply_done", "reply_error") and m["turn"] == n,
+                             limit=200)
+        hang_up(ws)
+    return {m["turn"]: m["text"] for m in msgs if m["type"] in ("reply_done", "reply_error")}
+
+
+@pytest.mark.settings(speculative_start=False, hang_up_wait_ms=200)
+def test_three_short_rate_limits_in_a_row_say_goodbye(client, stt, vad, llm):
+    from clinic_voice.prompts import BUSY_GOODBYE, RATE_LIMITED_REPLY
+    llm["kwargs"] = {"errors_by_call": [_short_limit()] * 3}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": "hello"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET) * 3)
+        msgs = []
+        with pytest.raises(WebSocketDisconnect):
+            while True:
+                msgs.append(recv(ws))
+    said = [m["text"] for m in msgs if m["type"] == "reply_error"]
+    assert said == [RATE_LIMITED_REPLY, RATE_LIMITED_REPLY, BUSY_GOODBYE]
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_a_good_reply_resets_the_rate_limit_count(client, stt, vad, llm):
+    from clinic_voice.prompts import RATE_LIMITED_REPLY
+    llm["kwargs"] = {"errors_by_call": [_short_limit(), None, _short_limit(), _short_limit()]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": "hello"}
+    said = _replies_for_turns(client, 4)
+    assert said == {1: RATE_LIMITED_REPLY, 2: "Sure, what time?", 3: RATE_LIMITED_REPLY, 4: RATE_LIMITED_REPLY}
+
+
+@pytest.mark.settings(speculative_start=True, hang_up_wait_ms=1500)
+def test_no_hidden_reply_starts_after_the_goodbye(client, stt, vad, llm):
+    # The caller talks over the goodbye and the page stops it: with the stop
+    # reported, a hidden reply (D-015) could start in their pause. It must not.
+    llm["kwargs"] = {"errors_by_call": [LlmError("groq HTTP 429", code="rate_limited", retry_after_s=239)]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    n = len(SPEECH_THEN_QUIET)
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, n)
+        receive_until(ws, lambda m: m["type"] == "reply_error")
+        for i in range(n, n + 20):                          # speech starts: a barge-in on the goodbye
+            ws.send_bytes(tone_frame(i))
+        time.sleep(0.2)
+        ws.send_text(json.dumps({"type": "playback_stopped", "turn": 1, "played_ms": 400}))
+        time.sleep(0.1)
+        for i in range(n + 20, 2 * n):
+            ws.send_bytes(tone_frame(i))
+        with pytest.raises(WebSocketDisconnect):
+            while True:
+                recv(ws)
+    assert len(llm["made"][0].calls) == 1
+
+
+def test_rate_limit_on_the_plain_retry_gets_the_slow_line(client, stt, vad, llm):
+    from clinic_voice.prompts import RATE_LIMITED_REPLY
+    llm["kwargs"] = {"errors_by_call": [
+        LlmError("groq error mid-stream: invalid_request_error json_validate_failed", code="json_validate_failed"),
+        LlmError("groq HTTP 429", code="rate_limited", retry_after_s=3)]}
+    msgs = one_turn(client, stt, vad, done="reply_error")
+    assert llm["made"][0].plain == [False, True]
+    assert msgs[-1]["text"] == RATE_LIMITED_REPLY
+
+
+@pytest.mark.settings(llm_json_reply=True, speculative_start=False)
+def test_details_from_earlier_turns_survive_a_fallback_turn(client, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day = _a_weekday_soon()
+    reject = LlmError("groq error mid-stream: invalid_request_error json_validate_failed", code="json_validate_failed")
+    llm["kwargs"] = {"pieces": _facts_reply(day), "errors_by_call": [None, reject],
+                     "plain_pieces": ("Sorry, could you repeat that?",)}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    one_turn_call(client, vad_probs=SPEECH_THEN_QUIET * 2, last_turn=2)
+    assert llm["made"][0].plain == [False, False, True]
+    assert "turn 2 facts fallback; known name=True date=True time=True" in caplog.text

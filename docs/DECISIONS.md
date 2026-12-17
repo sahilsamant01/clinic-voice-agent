@@ -891,6 +891,12 @@ the opening is kept and only pauses inside a reply are capped. The "first
 word ~0.2 s sooner" gain is given up. A larger page start buffer would win
 most of it back at the same cost, so it is not worth the change.
 
+**Bug found by the B2 scripted run (same day).** Keeping the opening silence
+still HELD it until the first spoken window arrived, so audio reached the
+page ~250 ms after Aura's first byte (run p50 1349 ms vs ~990 before). Now
+opening silence up to the cap is sent at once and only any excess is
+dropped. This delay was also in the day's later live calls.
+
 ## D-019 Echo guard: duck, then decide (2026-12-14)
 
 **Context.** On laptop speakers the mic hears the agent's own voice (one
@@ -957,3 +963,126 @@ later, if ever); in-memory only (bookings vanish on restart).
 
 **Privacy (T-003).** Names are stored locally only. A retention rule is
 needed before any real caller.
+
+## D-021 Booking details from an enforced-JSON reply, in shadow mode (2026-12-14, booking B2)
+
+**Context.** Code must own the booking (T-002), so it needs the caller's
+name, date and time as data. A free probe of a separate extraction call
+(`openai/gpt-oss-20b`) found: 10 requests a minute on the free tier (a
+lively call needs ~12); the reply model's 8K tokens a minute can't take a
+second call per turn; and models get dates wrong when they calculate them
+("Friday" -> the 16th, "next Monday" -> a Saturday) but get them right
+when they look them up in a list.
+
+**Decision.** One call per turn, and the reply is JSON enforced by Groq
+(`response_format` json_schema, strict):
+`{"answer", "name", "date", "time", "readback"}`.
+- only `answer` is spoken, shown or kept in history;
+- details are cumulative (latest wins), so a reply cut off by barge-in
+  loses nothing for long; `null` keeps what code already has;
+- dates are copied from a list of the next 14 days in the prompt, never worked out;
+- code checks each field (name <= 80 chars, date in the list, time HH:MM,
+  readback yes/no/null) and drops bad ones; never trusts the reply whole;
+- broken JSON (e.g. cut off at the token cap) gives nothing to say, so the
+  empty-reply retry (D-017) asks again; a plain-text reply still streams
+  and is spoken, counted as "missing".
+B2 is shadow mode: code fills a checklist and checks the slot against the
+calendar (D-020) but the conversation does not change. Logs hold counts and
+reason codes only. Reply cap 120 -> 180 tokens for the extra fields.
+
+**What it costs: no streaming inside a reply.** Groq sends a json_schema
+reply as ONE piece when it is complete (probe: 1 chunk, vs 15-19 for plain
+text), so speech can't start on the first sentence while the rest is
+written. Replies are short (~15 tokens), so the probe's whole JSON reply
+arrived in 364-493 ms vs 259-582 ms for the first plain piece: noise-level
+on these samples; the scripted run measures it properly. Groq writes the
+fields alphabetically, so the spoken field is named `answer` to come first
+(that would matter if it ever streamed).
+
+**Groq checks the JSON after the model writes it; it does not force it.**
+First full run (2026-12-15): 21/21 accepted replies valid with good
+details, but 8/29 replies were rejected mid-stream (`json_validate_failed`:
+the model began with plain words or `{answer`), mostly after very short
+caller lines, and the caller heard the apology. Fix: the model now sees its
+earlier replies (greeting included) as the same JSON, with the details code
+knew at the time, instead of plain text it copied; and a rejected reply is
+asked once more (counted as `json_retries`). Only that error code is
+retried; rate limits and timeouts still apologise at once.
+Rerun: 28/28 valid, 0 retries; but day 4/6: the model left the date blank
+for "Monday" / "Wednesday works". Probe: greeting in history as plain text
+-> "Monday" = 21 Dec 2/2; as JSON with `"date": null` -> blank 2/2. JSON
+history fixes the format but the null examples get copied. OPEN: try history
+that shows the format without nulls (next session).
+
+**Settled 2026-12-16.** Probe, 15 tries per history style: plain 11/15
+accepted, date right 7/7; json 14/15, 6/7; "known" (JSON with no nulls)
+12/15, 4/5. json stays; "known" was removed. Full run with json history:
+day 6/6, time 4/5 (Deepgram heard nothing for "Nine"), name 3/6 (two names
+misheard by Deepgram, one lost to an apology turn), turn p50 1094 ms, p95
+1436 ms; but Groq rejected 7/30 first tries and the second JSON try saved
+only 3, so 4 turns ended in the apology.
+
+**Groq's strict mode still errors.** Groq's docs say `strict: true` uses
+constrained decoding on this model and "never errors"; we send it in the
+documented form, and replies were still rejected (`json_validate_failed`),
+streaming and not. Rejected first tries per run: 0/28, 7/30; probe 1/15.
+
+**Fallback: a rejected JSON reply is asked again as plain text.** The retry
+has no `response_format` (nothing for Groq to reject), a rules-only system
+prompt and the earlier replies as plain speech, so it streams and the
+caller always gets a real answer. That turn adds no details; the checklist
+keeps earlier ones. Counted as `plain_fallbacks`; the rejection counts as
+invalid. This replaces the second JSON try.
+
+**Run with the fallback (2026-12-17).** 28/28 replies accepted, 0 fallbacks
+needed, 0 apology turns (the fallback is proven by tests only so far).
+Latency p50 1037 ms, p95 1693 ms (Groq slower on a few turns). Details:
+name 3/6 (Deepgram), time 4/5, day 3/6: the model left "Friday" and
+"Wednesday" null. Day right over the three JSON-history runs: 4/6, 6/6,
+3/6. OPEN, first part of B3: resolve plain weekday words ("Friday",
+"tomorrow") in code against the 14-day list and use the model's date only
+when code can't; that also settles a weekday said on that same weekday.
+
+**Tried first: a hidden facts line** (`<facts>{...}</facts>` after the
+spoken reply, cut from the stream by a splitter). The model wrote it on only
+4 of 29 replies in the scripted run (booking details right: name 1/6, day
+2/6, time 2/5); probes gave 3/6 as built, 4/6 with past lines kept in
+history, 0/6 with a reminder at the end, and 2/6 with the line first and
+the reply prefilled (Groq doesn't continue a prefilled reply). Enforced
+JSON: 7/7 valid with the right details when not rate-limited.
+
+**Alternatives.** A separate extraction call (rate limits above; paid
+tier costs money); rules in code (free and testable, but breaks on
+phrasing nobody predicted); tool calling (a second round trip on most
+booking turns, and the model decides when to book); json_object mode
+(JSON but no field rules; slower to its first piece in the probe, 1041 ms once).
+
+**Measuring.** The scripted calls get expected details. Only when
+`EVAL_STATE_PATH` is set does the server write each call's final checklist
+there (under logs/, git-ignored; made-up names only); the runner reports
+field accuracy and replies ok/missing/invalid.
+
+## D-022 Rate limits get honest lines; a long wait ends the call (2026-12-15)
+
+**Context.** On Groq's free tier the daily caps (200K tokens, 100 requests
+for qwen) ran out during testing. Every reply then failed with HTTP 429 and
+the caller heard "Sorry, I didn't quite catch that" on every turn: untrue
+(we heard them fine) and endless. Groq's 429 says how long to wait
+(`retry-after`): per-minute limits clear in seconds, the daily ones took
+64-263 s in our runs.
+
+**Decision.**
+- 429 with a wait <= 60 s: "Sorry, I'm a little slow right now. Could you
+  say that again?" The call continues.
+- 429 with a wait > 60 s, or 3 rate limits in a row: "Sorry, I'm having
+  trouble on my end right now. Please call back in a few minutes. Goodbye."
+  The call ends once the page reports that line played (at most 10 s), and
+  no further caller speech is sent to Groq.
+- Other errors (timeout, outage): unchanged.
+- The scripted runner counts rate-limited replies and warns that the run's
+  numbers are not valid.
+
+**Alternatives.** Wait and retry (the caller sits through silence for
+seconds to minutes); a second model as fallback (needs its own JSON and
+speed tests; a deployment decision); paid tier (deployment decision, costs
+money).

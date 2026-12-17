@@ -12,8 +12,11 @@ import httpx
 from fastapi import FastAPI, WebSocket
 from fastapi.staticfiles import StaticFiles
 
+from clinic_voice.appointments import Appointments, seed_demo
+from clinic_voice.booking import clinic_now
 from clinic_voice.config import Settings, get_settings
 from clinic_voice.latency import LatencyLog
+from clinic_voice.facts import REPLY_SCHEMA
 from clinic_voice.llm import GroqChat
 from clinic_voice.tts import DeepgramSpeak
 from clinic_voice.session import (
@@ -53,6 +56,8 @@ def groq_factory(settings: Settings) -> LlmClient:
         temperature=settings.llm_temperature,
         reasoning_effort=settings.groq_reasoning_effort,
         timeout_s=settings.llm_timeout_s,
+        response_format=(
+            {"type": "json_schema", "json_schema": REPLY_SCHEMA} if settings.llm_json_reply else None),
     )
 
 
@@ -79,11 +84,14 @@ async def lifespan(app: FastAPI):
     # Same fail-fast rule for the model: missing or swapped file = no start.
     app.state.vad_model = load_model(settings.vad_model_path)
     app.state.latency_log = LatencyLog(settings.latency_log_path)
+    app.state.appointments = Appointments(settings.bookings_path)
+    seed_demo(app.state.appointments, clinic_now())  # a few taken slots, once
     # One HTTP client for the process: LLM requests reuse its connections.
     app.state.http = httpx.AsyncClient()
     yield
     await app.state.http.aclose()
     app.state.latency_log.close()
+    app.state.appointments.close()
 
 
 app = FastAPI(title="clinic-voice", lifespan=lifespan)
@@ -134,6 +142,7 @@ async def audio_ws(ws: WebSocket) -> None:
         llm=app.state.llm_factory(settings),
         tts=app.state.tts_factory(settings),
         latency=app.state.latency_log,
+        appointments=app.state.appointments,
     ).run()
 
 

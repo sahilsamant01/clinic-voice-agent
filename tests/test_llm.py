@@ -123,3 +123,90 @@ async def test_malformed_line_becomes_llm_error():
     with pytest.raises(LlmError, match="malformed"):
         await collect(chat)
     await client.aclose()
+
+
+async def test_reply_format_is_sent_only_when_set():
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, content=sse("[DONE]"))
+
+    fmt = {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": {}}}
+    chat, client = make_chat(handler, response_format=fmt)
+    await collect(chat)
+    plain, client2 = make_chat(handler)
+    await collect(plain)
+    await client.aclose(); await client2.aclose()
+    assert seen[0]["response_format"] == fmt and "response_format" not in seen[1]
+
+
+def test_app_asks_groq_for_the_json_reply(monkeypatch):
+    # D-021: the live client must send the reply schema (off: plain text).
+    from clinic_voice import app as app_module
+    from clinic_voice.config import Settings
+    from clinic_voice.facts import REPLY_SCHEMA
+
+    monkeypatch.setattr(app_module.app.state, "http", None, raising=False)
+    on = app_module.groq_factory(Settings(groq_api_key="gq-test-value", deepgram_api_key="dg-test-value"))
+    off = app_module.groq_factory(Settings(groq_api_key="gq-test-value", deepgram_api_key="dg-test-value",
+                                           llm_json_reply=False))
+    assert on._response_format == {"type": "json_schema", "json_schema": REPLY_SCHEMA}
+    assert off._response_format is None
+
+
+async def test_error_mid_stream_keeps_groqs_code():
+    # D-021: Groq rejects a reply that fails the JSON schema mid-stream.
+    def handler(request):
+        return httpx.Response(200, content=sse(
+            {"error": {"type": "invalid_request_error", "code": "json_validate_failed",
+                       "failed_generation": "Happy"}}))
+
+    chat, client = make_chat(handler)
+    with pytest.raises(LlmError) as e:
+        await collect(chat)
+    await client.aclose()
+    assert e.value.code == "json_validate_failed"
+    assert "json_validate_failed" in str(e.value) and "Happy" not in str(e.value)  # never the words
+
+
+async def test_rate_limit_keeps_code_and_wait():
+    def handler(request):
+        return httpx.Response(429, headers={"retry-after": "239"})
+
+    chat, client = make_chat(handler)
+    with pytest.raises(LlmError) as e:
+        await collect(chat)
+    await client.aclose()
+    assert e.value.code == "rate_limited" and e.value.retry_after_s == 239.0
+
+
+async def test_rate_limit_without_a_wait_header():
+    chat, client = make_chat(lambda request: httpx.Response(429))
+    with pytest.raises(LlmError) as e:
+        await collect(chat)
+    await client.aclose()
+    assert e.value.code == "rate_limited" and e.value.retry_after_s is None
+
+
+async def test_other_http_errors_are_not_rate_limits():
+    chat, client = make_chat(lambda request: httpx.Response(503, headers={"retry-after": "5"}))
+    with pytest.raises(LlmError) as e:
+        await collect(chat)
+    await client.aclose()
+    assert e.value.code is None
+
+
+async def test_plain_request_leaves_out_the_reply_format():
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, content=sse("[DONE]"))
+
+    fmt = {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": {}}}
+    chat, client = make_chat(handler, response_format=fmt)
+    [piece async for piece in chat.stream(MESSAGES, plain=True)]
+    await collect(chat)
+    await client.aclose()
+    assert "response_format" not in seen[0] and seen[1]["response_format"] == fmt

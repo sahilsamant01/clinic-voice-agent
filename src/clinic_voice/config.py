@@ -9,6 +9,7 @@ Why this shape:
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -28,6 +29,8 @@ class Settings(BaseSettings):
     max_recording_seconds: int = Field(default=600, gt=0)
     # Per-turn latency events (step 2). Gitignored.
     latency_log_path: Path = Path("logs/latency.jsonl")
+    bookings_path: Path = Path("data/bookings.db")   # holds names: git-ignored (D-020)
+    eval_state_path: Path | None = None              # scripted eval only (D-021)
     # Web pages allowed to open the audio WebSocket (D-005). Exact match.
     # Set as JSON in .env, e.g. ALLOWED_ORIGINS='["http://localhost:8001"]'
     allowed_origins: list[str] = ["http://localhost:8000", "http://127.0.0.1:8000"]
@@ -50,6 +53,9 @@ class Settings(BaseSettings):
     # Bluetooth headset's mode switch) is live by then (D-016).
     greet_after_audio_ms: int = Field(default=1000, ge=0)  # 500 clipped once on Bluetooth (D-016)
     greet_max_wait_ms: int = Field(default=2000, gt=0)
+    # After the busy goodbye (D-022): end the call when the page says it
+    # played, or after this long at most.
+    hang_up_wait_ms: int = Field(default=10000, gt=0)
     # Speech over the agent: duck first, stop only for real words (D-019).
     echo_guard: bool = True
     speculative_start: bool = True  # D-015: starts on final text; 49/49 adopted in scripted runs
@@ -59,7 +65,12 @@ class Settings(BaseSettings):
     groq_url: str = "https://api.groq.com/openai/v1/chat/completions"
     groq_model: str = "qwen/qwen3.8-27b"
     groq_reasoning_effort: str | None = "none"
-    llm_max_tokens: int = Field(default=120, gt=0)
+    llm_max_tokens: int = Field(default=180, gt=0)  # 120 + ~40 for the booking details (D-021)
+    # Each reply is JSON enforced by Groq: what to say plus the booking details (D-021).
+    llm_json_reply: bool = True
+    # How the agent's earlier replies are shown to the model (D-021): "json"
+    # was rejected least by Groq (probe: 14/15 vs plain 11/15).
+    llm_history_format: Literal["plain", "json"] = "json"
     llm_temperature: float = Field(default=0.3, ge=0, le=2)
     llm_timeout_s: float = Field(default=3.0, gt=0)
     llm_history_turns: int = Field(default=10, gt=0)

@@ -1,3 +1,4 @@
+import json
 import pytest
 
 from clinic_voice.bargein import echo_score, for_model, heard_text, judge_interruption
@@ -87,3 +88,17 @@ AGENT = "Thanks for calling the clinic. What day would you like to come in?"
 ])
 def test_judge_interruption(caller, final, verdict):
     assert judge_interruption(caller, AGENT, final=final) == verdict
+
+
+def test_for_model_can_show_replies_as_json():
+    from clinic_voice.bargein import for_model
+    history = [{"role": "assistant", "content": "Hi."},
+               {"role": "user", "content": "Book Thursday"},
+               {"role": "assistant", "content": "Sure, what time?", "details": {"date": "2026-12-17"}, "heard": "Sure"}]
+    out = for_model(history, style="json")
+    assert json.loads(out[0]["content"]) == {"answer": "Hi.", "date": None, "name": None, "readback": None, "time": None}
+    assert out[1] == {"role": "user", "content": "Book Thursday"}
+    assert json.loads(out[2]["content"])["date"] == "2026-12-17"
+    assert out[3]["role"] == "system"            # the interrupted note still follows
+    assert for_model(history)[0] == {"role": "assistant", "content": "Hi."}
+

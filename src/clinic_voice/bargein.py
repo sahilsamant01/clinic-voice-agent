@@ -86,12 +86,19 @@ def interrupted_note(heard: str) -> dict:
     return {"role": "system", "content": text}
 
 
-def for_model(history: list[dict]) -> list[dict]:
+def for_model(history: list[dict], style: str = "plain") -> list[dict]:
     """History -> chat messages. An entry with a "heard" key was cut off:
-    it becomes the full reply plus a note of what was heard."""
+    it becomes the full reply plus a note of what was heard. style is how
+    the agent's own replies are shown (D-021): "plain" text or "json", the
+    reply format."""
+    from clinic_voice.facts import reply_json
+
     messages = []
     for entry in history:
-        messages.append({"role": entry["role"], "content": entry["content"]})
+        content = entry["content"]
+        if style != "plain" and entry["role"] == "assistant":
+            content = reply_json(content, entry.get("details", {}))
+        messages.append({"role": entry["role"], "content": content})
         if "heard" in entry:
             messages.append(interrupted_note(entry["heard"]))
     return messages
