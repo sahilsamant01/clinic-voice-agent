@@ -1372,7 +1372,7 @@ def test_booking_details_are_never_spoken_shown_or_kept(client, stt, vad, llm, t
     assert not any("Priya" in t or "{" in t for t in tts["made"][0].spoken)  # not spoken
     second = llm["made"][0].calls[1]
     assert {"role": "assistant", "content": "Sure, what time?"} in second   # history: spoken words only
-    assert "turn 1 facts ok; known name=True date=True time=True check=outside_hours" in caplog.text
+    assert "turn 1 facts ok; date_by=model; known name=True date=True time=True check=outside_hours" in caplog.text
     assert "Priya" not in caplog.text                             # logs: booleans, never words
 
 
@@ -1617,4 +1617,57 @@ def test_details_from_earlier_turns_survive_a_fallback_turn(client, stt, vad, ll
     stt.kwargs = {"final_on_finalize": "Book me in"}
     one_turn_call(client, vad_probs=SPEECH_THEN_QUIET * 2, last_turn=2)
     assert llm["made"][0].plain == [False, False, True]
-    assert "turn 2 facts fallback; known name=True date=True time=True" in caplog.text
+    assert "turn 2 facts fallback; date_by=none; known name=True date=True time=True" in caplog.text
+
+
+# --- D-023: code fills a day the model left blank ---
+
+def _blank_date_reply():
+    return ('{"answer": "Sure, what time?", "date": null, "name": null, "readback": null, "time": null}',)
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_code_fills_the_day_the_model_left_blank(client, stt, vad, llm, caplog):
+    from clinic_voice.booking import clinic_now
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _blank_date_reply()}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Tomorrow please."}
+    one_turn_call(client)
+    assert "turn 1 facts ok; date_by=code; known name=False date=True" in caplog.text
+    assert "code_dates=1" in caplog.text
+    assert "Tomorrow" not in caplog.text and "tomorrow" not in caplog.text   # never the words
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_the_models_date_wins_over_the_callers_day_word(client, stt, vad, llm, tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day = _a_weekday_soon()
+    llm["kwargs"] = {"pieces": _facts_reply(day)}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Tomorrow please."}      # code would say tomorrow
+    one_turn_call(client)
+    assert "turn 1 facts ok; date_by=model;" in caplog.text
+    assert "code_dates=0" in caplog.text
+
+
+@pytest.mark.settings(speculative_start=False, eval_state_path="EVAL_TMP")
+def test_code_filled_day_is_the_one_kept(client, stt, vad, llm, tmp_path):
+    from datetime import timedelta
+    from clinic_voice.booking import clinic_now
+    llm["kwargs"] = {"pieces": _blank_date_reply()}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Tomorrow please."}
+    one_turn_call(client)
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["date"] == (clinic_now().date() + timedelta(days=1)).isoformat()
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_unclear_day_words_are_left_to_the_model(client, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _blank_date_reply()}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "I can't do tomorrow."}
+    one_turn_call(client)
+    assert "turn 1 facts ok; date_by=none; known name=False date=False" in caplog.text

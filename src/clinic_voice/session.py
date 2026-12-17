@@ -46,6 +46,7 @@ import uuid
 from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from dataclasses import replace as replaced
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -59,7 +60,7 @@ from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError
 from clinic_voice.pauses import PauseCapper
 from clinic_voice.appointments import Appointments
-from clinic_voice.booking import BookingState, clinic_now, offered_days
+from clinic_voice.booking import BookingState, clinic_now, day_from_words, offered_days
 from clinic_voice.facts import Facts, plain_messages, read_reply
 from clinic_voice.prompts import (
     BUSY_GOODBYE, FALLBACK_REPLY, GO_AHEAD, GREETING, RATE_LIMITED_REPLY, SYSTEM_PROMPT, system_prompt,
@@ -275,6 +276,7 @@ class CallSession:
         self.barge_context: dict[int, str] = {}  # caller turn -> what the agent was saying
         self.barge_ins = 0
         self.empty_retries = 0
+        self.code_dates = 0  # turns where code filled the day the model left blank (D-023)
         self.plain_fallbacks = 0  # JSON replies Groq rejected, asked again in plain text (D-021)
         self.rate_limits = 0           # replies Groq refused with a rate limit (D-022)
         self.rate_limits_in_row = 0
@@ -376,9 +378,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d rate_limits=%d pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d rate_limits=%d pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.rate_limits, self.pauses.summary(), self.speech_during_playback, self.guesses,
+                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.rate_limits, self.pauses.summary(), self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -729,7 +731,9 @@ class CallSession:
             self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
             await self._say(number, reply)
         self.rate_limits_in_row = 0
-        self._take_facts(number, facts, facts_status)
+        # The caller's own words for this turn: the last thing they said.
+        caller_text = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+        self._take_facts(number, facts, facts_status, caller_text)
         self._add_reply(number, reply)  # after: it records what code knows now
         usage = self.llm.last_usage or {}
         log.info(
@@ -739,18 +743,26 @@ class CallSession:
         )
         await self._send({"type": "reply_done", "turn": number, "text": reply})
 
-    def _take_facts(self, number: int, facts: Facts, status: str) -> None:
+    def _take_facts(self, number: int, facts: Facts, status: str, caller_text: str = "") -> None:
         """Shadow mode (D-021): fill the checklist from the reply's details and
         check the slot against the calendar. Changes nothing the caller hears."""
         if status != "fallback":  # the rejection was already counted as invalid
             self.booking.count(status)
+        date_by = "model" if facts.date else "none"
+        if facts.date is None:
+            # D-023: the model left the day blank; take it from the caller's
+            # own words when they are clear. Never overrides the model.
+            day = day_from_words(caller_text, clinic_now().date(), self.days)
+            if day:
+                facts, date_by = replaced(facts, date=day), "code"
+                self.code_dates += 1
         self.booking.merge(facts)
         slot = self.booking.slot()
         if slot and self.appointments:
             self.booking.last_check = self.appointments.check(slot, clinic_now()) or "free"
         b = self.booking.summary()  # booleans and codes only, never the details
-        log.info("turn %d facts %s; known name=%s date=%s time=%s check=%s",
-                 number, status, b["name"], b["date"], b["time"], b["check"])
+        log.info("turn %d facts %s; date_by=%s; known name=%s date=%s time=%s check=%s",
+                 number, status, date_by, b["name"], b["date"], b["time"], b["check"])
 
     # --- speech out (D-010) ------------------------------------------------
 

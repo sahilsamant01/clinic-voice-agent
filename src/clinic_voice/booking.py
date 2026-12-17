@@ -5,6 +5,7 @@ owns it. In B2 it is only measured (shadow mode): the conversation does
 not depend on it yet.
 """
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from datetime import date as Date, time as Time  # fields below are named date/time
@@ -17,6 +18,38 @@ DAYS_OFFERED = 14   # the model may only name a day from today to today + 14
 
 def clinic_now() -> datetime:
     return datetime.now(TZ)
+
+
+_WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4,
+             "saturday": 5, "sunday": 6}
+# No "today": it is often not about a date ("the weather today"; scripted run).
+_DAY_WORD = re.compile(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow)\b")
+_NEGATION = re.compile(r"\b(not|no|never|except)\b|n't\b")
+_CLAUSE_END = re.compile(r"[.,!?;]")
+
+
+def day_from_words(text: str, today: date, days: set[date]) -> date | None:
+    """The day the caller named in their own words, only when it is clear
+    (D-023): exactly one day word, no negation in its own clause, in the
+    offered list, and not today's weekday said today. Anything else: None
+    (left to the model). A negation in another clause is a correction
+    ("Wait. No. I mean, Friday."), not about the day."""
+    t = text.lower().replace("\u2019", "'")
+    found = _DAY_WORD.findall(t)
+    if len(found) != 1:
+        return None
+    word = found[0]
+    clause = next(c for c in _CLAUSE_END.split(t) if _DAY_WORD.search(c))
+    if _NEGATION.search(clause):
+        return None
+    if word == "tomorrow":
+        d = today + timedelta(days=1)
+    else:
+        ahead = (_WEEKDAYS[word] - today.weekday()) % 7
+        if ahead == 0:
+            return None  # "Thursday" on a Thursday: today or next week?
+        d = today + timedelta(days=ahead)
+    return d if d in days else None
 
 
 def offered_days(today: date) -> list[date]:

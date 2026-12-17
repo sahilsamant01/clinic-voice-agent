@@ -1086,3 +1086,39 @@ the caller heard "Sorry, I didn't quite catch that" on every turn: untrue
 seconds to minutes); a second model as fallback (needs its own JSON and
 speed tests; a deployment decision); paid tier (deployment decision, costs
 money).
+
+## D-023 Code fills in a day the model left blank (2026-12-17, booking B3)
+
+**Context.** With JSON replies (D-021) the model left `date` null too often
+even when the caller plainly named a day: day right 4/6, 6/6, 3/6 over
+three scripted runs.
+
+**Decision.** Code reads the caller's own words for the turn (never the
+model's) and fills the date ONLY when: the model's date this turn is null;
+the caller said exactly one day word (a weekday name, or tomorrow); no
+negation (not, no, any "n't", except, never) in the day word's own clause
+(split at . , ! ? ;), so "Wait. No. I mean, Friday." counts but "I can't do
+Friday" does not; the day is in the 14-day
+list; and it is not today's weekday said today ("Thursday" on a Thursday:
+today or next week?). A weekday means the next such day after today. The
+model's date, when given, always wins, so a wrong rule can only replace a
+blank. Logs say which filled it (`date_by=model|code`), never the words.
+
+**Why code here but not for names and times.** Day words are a small fixed
+set with one meaning each in this setting; names are open-ended and times
+have many spoken forms ("half nine", "two thirty", "after three").
+
+**Not covered.** "the 22nd", "next Friday" (ambiguous in Australian
+English), "this/next week": left to the model.
+
+**Run (2026-12-17).** Code filled 2 days the model left blank, both right;
+day 4/6 (was 3/6). The miss it could have fixed was "Wait. No. I mean,
+Friday.", blocked by the "No": negation is now checked only in the day
+word's own clause. Known gap: "I can't, Friday is bad" now gives Friday
+(rare; it can only replace a blank). The plain fallback (D-021) saved one
+rejected reply live, with no apology.
+
+**Second run (same day).** Day 6/6 (name 4/6, time 4/5; misses are
+Deepgram's), no apologies. But code filled TODAY from "What's the weather
+like today?" (the model's Wednesday replaced it later). "today" is often
+not about a date, so it was dropped from the rule and left to the model.

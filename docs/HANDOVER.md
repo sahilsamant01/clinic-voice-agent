@@ -1,7 +1,7 @@
 # HANDOVER
 
 Read this first, with BUILD_PROMPT.md and CONSTRAINTS.md. Updated 2026-12-17
-(booking: B1 calendar and B2 booking details (shadow mode) committed; D-022 rate limits committed).
+(booking: B1 calendar, B2 booking details (shadow mode), D-022 rate limits and D-023 day words committed).
 
 ## Where it stands
 A browser voice loop built by hand, no managed voice platform. The caller
@@ -93,11 +93,8 @@ its first sentence while the rest is written (~50-100 ms at p50).
    Probe says similar speed for short replies; the B2 run must confirm.
 
 ## Next
-1. B3, first part: the model leaves the day null too often (day right
-   4/6, 6/6, 3/6 over three runs; D-021). Resolve plain weekday words
-   ("Friday", "tomorrow") in code against the 14-day list; use the model's
-   date only when code can't. Plan first; one full run after (~30 Groq
-   requests, ~9 cents; check Groq with one full-size request first).
+1. (Done 2026-12-17, D-023: code fills a day the model left blank from the
+   caller's own clear day word; day 6/6 in the last run.)
 2. B3, rest: tell the model what code knows / still needs; drop "can't see calendar".
 3. B4: read-back and the booking write, in code (THREAT T-002).
 4. B5: booking completion rate on the scripted set.

@@ -51,3 +51,67 @@ def test_fields_are_the_known_details_as_text():
     assert s.fields() == {"name": None, "date": None, "time": None}
     s.merge(Facts(name="Jo", date=date(2026, 12, 17), time=time(10, 0)))
     assert s.fields() == {"name": "Jo", "date": "2026-12-17", "time": "10:00"}
+
+
+# --- D-023: day words in the caller's own text ---
+
+import pytest  # noqa: E402
+
+from clinic_voice.booking import day_from_words  # noqa: E402
+
+THU = date(2026, 12, 17)                    # a Thursday
+DAYS14 = set(offered_days(THU))
+
+
+@pytest.mark.parametrize("text, want", [
+    ("Friday", date(2026, 12, 18)),
+    ("Can I book for Monday?", date(2026, 12, 21)),
+    ("It was for Friday at nine.", date(2026, 12, 18)),
+    ("Wait. No. I mean, Friday.", date(2026, 12, 18)),   # "No" corrects the last answer
+    ("No, Friday.", date(2026, 12, 18)),
+    ("No. Friday works.", date(2026, 12, 18)),          # split at a full stop alone
+    ("Not Monday. Friday.", None),                       # two days: left to the model
+    ("tuesday works", date(2026, 12, 22)),
+    ("WEDNESDAY.", date(2026, 12, 23)),
+    ("Tomorrow.", date(2026, 12, 18)),
+    ("Saturday", date(2026, 12, 19)),     # what they said; the calendar check then says "closed"
+])
+def test_one_day_word_gives_its_date(text, want):
+    assert day_from_words(text, THU, DAYS14) == want
+
+
+@pytest.mark.parametrize("text", [
+    "From Wednesday to Thursday.",       # two days
+    "Monday, actually Tuesday",          # two days
+    "I can't do Friday",                 # negation
+    "not Monday",
+    "Friday doesn't work",
+    "anything except Tuesday",
+    "Thursday",                          # today's weekday said today: today or next week?
+    "next week sometime",
+    "the 22nd please",
+    "What's the weather like today?",    # "today" is often not about a date: left to the model
+    "today if you can",
+    "",
+])
+def test_unclear_text_gives_nothing(text):
+    assert day_from_words(text, THU, DAYS14) is None
+
+
+def test_day_must_be_in_the_offered_list():
+    assert day_from_words("Friday", THU, {date(2026, 12, 21)}) is None
+
+
+def test_a_day_word_inside_another_word_does_not_count():
+    assert day_from_words("Fridays are busy for me", THU, DAYS14) is None
+    assert day_from_words("the dayfriday thing", THU, DAYS14) is None     # word must start there too
+
+
+@pytest.mark.parametrize("text", [
+    "I can't do Friday",
+    "Friday doesn't work, sorry",
+    "Friday's no good",
+    "no Friday",
+])
+def test_negation_in_the_day_words_own_clause_blocks_it(text):
+    assert day_from_words(text, THU, DAYS14) is None
