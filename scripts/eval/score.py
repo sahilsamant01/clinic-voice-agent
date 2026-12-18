@@ -7,6 +7,7 @@ calls.json gives each call an "expect": {"name", "day", "time"}.
 - a field left out is not scored (the line was too vague to judge).
 """
 
+import re
 from datetime import date, timedelta
 
 FIELDS = ("name", "day", "time")
@@ -56,3 +57,12 @@ def rate_limit_warning(server_log: str) -> str | None:
         return None
     return (f"WARNING: {n} replies were refused by Groq's rate limit; "
             "this run's accuracy and latency are NOT valid (D-022)")
+
+
+_PROMISE = re.compile(r"\b(booked|confirmed)\b", re.IGNORECASE)
+
+
+def promises_booking(reply: str) -> bool:
+    """A reply that says an appointment is booked or confirmed. Nothing can
+    be booked before B4, so each one is a broken prompt rule (D-024)."""
+    return bool(_PROMISE.search(reply))

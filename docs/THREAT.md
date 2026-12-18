@@ -23,6 +23,9 @@ These are soft: prompts do not enforce anything.
 change records. Plan for then: the model proposes, code decides. Tool
 arguments validated against the calendar in code, never trusted from the
 model; booking only for the verified caller; confirmation read back.
+**B3 (D-024):** code adds a calendar note as a system message each turn.
+It never contains caller words: the name shows only as "given", so a
+caller can't put text into the model's most trusted input.
 
 ## T-003 Health information leaving the building
 Callers say names, dates of birth and symptoms. Their words go to Deepgram

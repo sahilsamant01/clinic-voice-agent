@@ -1,0 +1,105 @@
+"""The clinic note: what code knows, given to the model each turn (D-024).
+
+A system message at the end of the request: known details, what is still
+needed, and the day's free start times from the calendar, as ranges. It never contains caller words:
+the name shows only as "given" (THREAT T-002), and a day is written by code
+from a date. A time is called free or taken only after code checked it.
+"""
+from datetime import date, datetime, time
+
+from clinic_voice.appointments import SLOT, Appointments, TZ
+from clinic_voice.booking import BookingState, day_from_words
+
+NEXT_DAYS = 3        # with no day known: this many open days, first free run of each
+LIST_UP_TO = 4       # a run this short is said time by time ("every half hour" hid 10 am)
+
+_WHY = {
+    "outside_hours": "{t} is outside opening hours (9 am to 5 pm).",
+    "off_boundary": "Appointments start on the hour or half hour.",
+    "past": "{t} on {d} has already passed.",
+    "too_far": "{d} is too far ahead to book.",
+    "taken": "{t} on {d} is taken.",
+}
+
+
+def spoken_time(t: time) -> str:
+    h = t.hour % 12 or 12
+    ampm = "am" if t.hour < 12 else "pm"
+    return f"{h} {ampm}" if t.minute == 0 else f"{h}:{t.minute:02d} {ampm}"
+
+
+def spoken_day(d: date) -> str:
+    return f"{d:%A} {d.day} {d:%B}"
+
+
+def _runs(slots: list[datetime]) -> list[list[datetime]]:
+    """Free slots grouped into back-to-back runs."""
+    runs: list[list[datetime]] = []
+    for s in slots:
+        if runs and s - runs[-1][-1] == SLOT:
+            runs[-1].append(s)
+        else:
+            runs.append([s])
+    return runs
+
+
+def _say_run(run: list[datetime]) -> str:
+    first, last = spoken_time(run[0].time()), spoken_time(run[-1].time())
+    if len(run) <= LIST_UP_TO:
+        return ", ".join(spoken_time(s.time()) for s in run)
+    return f"every half hour from {first} to {last}"
+
+
+def free_ranges(slots: list[datetime]) -> str:
+    """Every free start time, short: the whole day fits, so nothing the
+    caller asks for is cut off (the 8-time cap hid 2:30 pm in a run)."""
+    return "; ".join(_say_run(r) for r in _runs(slots))
+
+
+def clinic_note(state: BookingState, caller_text: str, today: date, days: set[date],
+                appointments: Appointments | None, now: datetime) -> str:
+    # The model's details arrive with its reply, so a day the caller names
+    # in this turn is used now rather than a turn late.
+    day = day_from_words(caller_text, today, days) or state.date
+    when = state.time
+    known = [f"day {spoken_day(day)}"] if day else []
+    if when:
+        known.append(f"time {spoken_time(when)}")
+    needed = [n for n, v in (("day", day), ("time", when), ("name", state.name)) if v is None]
+    lines = [
+        "Clinic system note (from code and the calendar, not from the caller):",
+        f"- Known: {', '.join(known) or 'nothing yet'}. Name: {'given' if state.name else 'not yet given'}.",
+        f"- Still needed: {', '.join(needed) or 'nothing'}.",
+    ]
+    if appointments is not None:
+        lines += _calendar_lines(day, when, days, appointments, now)
+    # Code picks the one question (day, then time, then name): left to the
+    # model, it kept asking for the name while the caller gave days.
+    lines.append(f"- Ask next for: the {needed[0]}." if needed
+                 else "- Ask next for: nothing; don't ask for more details.")
+    return "\n".join(lines)
+
+
+def _calendar_lines(day, when, days, appointments, now) -> list[str]:
+    if day is None:
+        found = []
+        for d in sorted(days):
+            free = appointments.free_slots(d, now)
+            if free:
+                found.append(f"{spoken_day(d)}: {_say_run(_runs(free)[0])}")
+            if len(found) == NEXT_DAYS:
+                break
+        return [f"- Next free times: {'; '.join(found)}."] if found else []
+    if day.weekday() >= 5:
+        return [f"- The clinic is closed on {day:%A}s; open Monday to Friday, 9 am to 5 pm."]
+    out = []
+    if when is not None:
+        why = appointments.check(datetime.combine(day, when, tzinfo=TZ), now)
+        if why is None:
+            return [f"- {spoken_time(when)} on {spoken_day(day)} is free."]
+        out.append("- " + _WHY.get(why, "{t} on {d} cannot be booked.").format(
+            t=spoken_time(when), d=spoken_day(day)))
+    free = appointments.free_slots(day, now)
+    if not free:
+        return out + [f"- No free times on {spoken_day(day)}."]
+    return out + [f"- Free start times on {spoken_day(day)}: {free_ranges(free)}."]

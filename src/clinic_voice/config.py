@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     # After the busy goodbye (D-022): end the call when the page says it
     # played, or after this long at most.
     hang_up_wait_ms: int = Field(default=10000, gt=0)
+    clinic_note: bool = True  # D-024: code's note (known, needed, free times) on each request
     # Speech over the agent: duck first, stop only for real words (D-019).
     echo_guard: bool = True
     speculative_start: bool = True  # D-015: starts on final text; 49/49 adopted in scripted runs

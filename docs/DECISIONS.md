@@ -1122,3 +1122,63 @@ rejected reply live, with no apology.
 Deepgram's), no apologies. But code filled TODAY from "What's the weather
 like today?" (the model's Wednesday replaced it later). "today" is often
 not about a date, so it was dropped from the rule and left to the model.
+
+## D-024 A clinic note from code to the model each turn (2026-12-17, booking B3)
+
+**Context.** The prompt said "You cannot see the clinic calendar yet... say
+you will check", so the agent guessed what was missing and could never say
+whether a time was free. Code now knows the details (D-021, D-023) and the
+calendar (D-020).
+
+**Decision.** Before each reply, code appends a system note as the last
+message: what is known, what is still needed, and free times from the
+calendar. The prompt now says: only offer times the note lists as free,
+ask for what it says is needed, and never say booked or confirmed (nothing
+is booked until B4).
+- The day for the free-time list comes from the caller's CURRENT words
+  (D-023 rule) or else the known day: the model's details only arrive with
+  its reply, so a note built from known state alone would lag a turn.
+- No day known: the next 3 open days with their first free times.
+- A time is called free or taken only after code checked that exact slot.
+- The day's free start times as ranges ("every half hour from 11 am to
+  1:30 pm"); first planned as at most 8 times (see the run below).
+- The note says "Name: given", never the name itself: the name comes from
+  the caller's words, and the note is the model's most trusted input
+  (T-002). B4's read-back says it in code-written text instead.
+- Not kept in history: each request gets a fresh note.
+
+**Alternatives.** Tool calls for the calendar (a second round trip on most
+booking turns); the full 14-day free list each turn (~1,000 tokens, against
+an 8K tokens/minute limit); the note at the top of the system prompt (it
+is read first and forgotten; the end is what the model acts on).
+
+**Run (2026-12-18).** 0 replies said booked/confirmed; every offered time
+was free (notes rebuilt from the run's calendar). Latency p50 1138 ms, p95
+1391 ms. But time 2/5 (was 4/5): with no time known yet, the 8-time cap
+listed 9:30 am to 1:30 pm, so a caller asking for "two thirty" was offered
+"1:30 pm or 12:30 pm". "Around ten" got "10 or 10:30?" instead of 10. One
+call repeated "I can help with that. What is your name?" four times (all
+accepted JSON: the model copying its own earlier reply). Fixes: the whole
+day as ranges, no cap (the model matches the caller's time itself; code
+still does not parse spoken times, D-023); two prompt rules: take a free
+time the caller asks for, and never repeat the last answer.
+
+**Second run (2026-12-18).** change-mind now got 2:30 pm (time 3/5); 0
+booked/confirmed; every offered time free. Still wrong: "around ten" with
+"every half hour from 9 am to 10:30 am" got "9:30 or 10:30" (10 am
+skipped); interrupt-greeting asked for the name three more times while the
+caller gave days. Fixes: runs of up to 4 times are listed one by one; code
+names the one thing to ask next (day, then time, then name: the day
+decides what is free, the name matters only for booking, B4). Not fixed:
+"something next week" is offered today's times (reading "next week" means
+parsing more caller words; left to the model, as in D-023).
+
+**Third run (2026-12-18).** Day 6/6, name 4/6 (misses: Deepgram on names),
+time 3/5; 0 booked/confirmed; every offered time checked free; p50 1148 ms,
+p95 1387 ms. interrupt-greeting no longer loops (asks day, then time).
+"Around ten" now gets "10 am or 10:30 am?", a fair question, but the
+scripted caller never answers it, so no time is recorded: part of the time
+score is the fixed script, to address in B5 (lines that answer the agent).
+Open: the model sometimes ignores "Ask next" (change-mind asked the name
+twice first); a misheard off-topic question got a free time; the agent
+acts as if it can cancel (B4).

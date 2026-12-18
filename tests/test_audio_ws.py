@@ -294,6 +294,7 @@ def client(tmp_path, monkeypatch, stt, vad, llm, tts, request):
     monkeypatch.setenv("BOOKINGS_PATH", str(tmp_path / "bookings.db"))
     monkeypatch.setenv("ECHO_GUARD", "false")        # barge-in tests expect the immediate stop (D-011)
     monkeypatch.setenv("LLM_JSON_REPLY", "false")    # history tests expect plain replies (D-021)
+    monkeypatch.setenv("CLINIC_NOTE", "false")       # history tests expect no note at the end (D-024)
     # Per-test settings: @pytest.mark.settings(early_finalize_ms=0)
     marker = request.node.get_closest_marker("settings")
     for name, value in (marker.kwargs if marker else {}).items():
@@ -1671,3 +1672,85 @@ def test_unclear_day_words_are_left_to_the_model(client, stt, vad, llm, caplog):
     stt.kwargs = {"final_on_finalize": "I can't do tomorrow."}
     one_turn_call(client)
     assert "turn 1 facts ok; date_by=none; known name=False date=False" in caplog.text
+
+
+# --- D-024: the clinic note on each request ---
+
+NOTE_START = "Clinic system note"
+
+
+def _tomorrow_line():
+    from datetime import timedelta
+    from clinic_voice.booking import clinic_now
+    from clinic_voice.notes import spoken_day
+    d = clinic_now().date() + timedelta(days=1)
+    return f"closed on {d:%A}s" if d.weekday() > 4 else f"Free start times on {spoken_day(d)}:"
+
+
+@pytest.mark.settings(clinic_note=True, speculative_start=False)
+def test_each_request_ends_with_the_clinic_note(client, stt, vad, llm):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Tomorrow please."}
+    one_turn_call(client)
+    [request] = llm["made"][0].calls
+    assert request[-2] == {"role": "user", "content": "Tomorrow please."}
+    note = request[-1]
+    assert note["role"] == "system" and note["content"].startswith(NOTE_START)
+    assert _tomorrow_line() in note["content"]             # the day from the caller's words, this turn
+    assert "Tomorrow" not in note["content"]                # never the caller's words
+
+
+@pytest.mark.settings(clinic_note=True)
+def test_a_hidden_early_reply_gets_the_note_too(client, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"script": [interim("book me for Thursday")], "final_on_finalize": "Book me for Thursday."}
+    one_turn_call(client)
+    [request] = llm["made"][0].calls
+    assert "'adopted': 1" in caplog.text
+    assert request[-1]["content"].startswith(NOTE_START)
+
+
+@pytest.mark.settings(clinic_note=True, llm_json_reply=True, speculative_start=False)
+def test_the_plain_fallback_keeps_the_note(client, stt, vad, llm):
+    llm["kwargs"] = {"json_reject_first": 1, "plain_pieces": ("Sure, which day?",)}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Booking."}
+    one_turn_call(client)
+    plain_request = llm["made"][0].calls[1]
+    assert plain_request[0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert plain_request[-1]["content"].startswith(NOTE_START)
+
+
+@pytest.mark.settings(clinic_note=True, llm_json_reply=True, speculative_start=False)
+def test_the_note_is_not_kept_and_never_holds_the_name(client, stt, vad, llm):
+    from clinic_voice.notes import spoken_day
+    day = _a_weekday_soon()
+    llm["kwargs"] = {"pieces": _facts_reply(day)}            # name "Priya Shah", time 08:00
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": "yes"}
+    with connect(client) as ws:
+        ws.send_text(START)
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        receive_until(ws, lambda m: m["type"] == "reply_done")
+        stream_frames(ws, len(SPEECH_THEN_QUIET))
+        receive_until(ws, lambda m: m["type"] == "reply_done")
+        hang_up(ws)
+    second = llm["made"][0].calls[1]
+    notes = [m for m in second if m["content"].startswith(NOTE_START)]
+    assert len(notes) == 1 and second[-1] is notes[0]        # only this turn's note
+    text = notes[0]["content"]
+    assert f"day {spoken_day(day)}, time 8 am. Name: given." in text   # known from turn 1
+    assert "8 am is outside opening hours" in text
+    assert "Priya" not in text and "Shah" not in text
+
+
+def test_the_prompt_no_longer_says_the_calendar_is_unseen():
+    assert "cannot see the clinic calendar" not in SYSTEM_PROMPT
+    assert "Never say an appointment is booked or confirmed." in SYSTEM_PROMPT
+
+
+def test_the_prompt_takes_a_free_time_and_never_repeats():
+    assert "take that time" in SYSTEM_PROMPT and "don't offer others" in SYSTEM_PROMPT
+    assert "ask only for what the note says to ask next" in SYSTEM_PROMPT
+    assert "Never repeat your last answer" in SYSTEM_PROMPT

@@ -51,3 +51,20 @@ def test_rate_limited_replies_are_counted_from_the_server_log():
     assert rate_limit_warning(log) == ("WARNING: 2 replies were refused by Groq's rate limit; "
                                        "this run's accuracy and latency are NOT valid (D-022)")
     assert rate_limit_warning("INFO: all fine") is None
+
+
+# --- D-024: replies that say something is booked (nothing can be, before B4) ---
+
+from score import promises_booking  # noqa: E402
+
+
+def test_booked_or_confirmed_is_flagged():
+    assert promises_booking("You're booked for Friday at nine.")
+    assert promises_booking("That's confirmed, see you then.")
+    assert promises_booking("Your appointment is Confirmed.")
+
+
+def test_ordinary_replies_are_not_flagged():
+    assert not promises_booking("Nine am on Friday is free. Can I get your name?")
+    assert not promises_booking("I can't book that yet, but I've noted it.")
+    assert not promises_booking("")

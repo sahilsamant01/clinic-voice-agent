@@ -62,6 +62,7 @@ from clinic_voice.pauses import PauseCapper
 from clinic_voice.appointments import Appointments
 from clinic_voice.booking import BookingState, clinic_now, day_from_words, offered_days
 from clinic_voice.facts import Facts, plain_messages, read_reply
+from clinic_voice.notes import clinic_note
 from clinic_voice.prompts import (
     BUSY_GOODBYE, FALLBACK_REPLY, GO_AHEAD, GREETING, RATE_LIMITED_REPLY, SYSTEM_PROMPT, system_prompt,
 )
@@ -583,14 +584,25 @@ class CallSession:
         # Same window as a normal reply: the last 2N-1 entries ending with the
         # caller. (Slicing history by 2N-2 first broke at N=1: [-0:] is ALL.)
         with_caller = [*self.history, {"role": "user", "content": guess_text}]
-        messages = [{"role": "system", "content": self.system},
-                    *for_model(with_caller[-(2 * self.settings.llm_history_turns - 1):],
-                               style=self._history_style())]
+        messages = self._with_note([{"role": "system", "content": self.system},
+                                    *for_model(with_caller[-(2 * self.settings.llm_history_turns - 1):],
+                                               style=self._history_style())])
         gate = asyncio.Event()
         n = self.turn_number
         self.guess = Guess(n, words(guess_text), gate,
                            asyncio.create_task(self._reply(n, messages=messages, gate=gate)))
         self.guesses["started"] += 1
+
+    def _with_note(self, messages: list[dict]) -> list[dict]:
+        """Add the clinic note (D-024) as the last message: what code knows,
+        what is still needed, free times. Built fresh for each request and
+        never kept in history."""
+        if not self.settings.clinic_note:
+            return messages
+        caller_text = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+        now = clinic_now()
+        note = clinic_note(self.booking, caller_text, now.date(), self.days, self.appointments, now)
+        return [*messages, {"role": "system", "content": note}]
 
     def _drop_guess(self) -> None:
         if self.guess:
@@ -622,8 +634,8 @@ class CallSession:
             # Last N caller turns and the replies between them; always starts
             # with a caller message (2N-1 entries, since history ends on the caller).
             recent = self.history[-(2 * self.settings.llm_history_turns - 1):]
-            messages = [{"role": "system", "content": self.system},
-                        *for_model(recent, style=self._history_style())]
+            messages = self._with_note([{"role": "system", "content": self.system},
+                                        *for_model(recent, style=self._history_style())])
         parts: list[str] = []
         unspoken = ""          # reply text not yet sent to speech
         spoke_first = False

@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "scripts/eval"))
 
 from make_audio import SCRIPT, audio_path  # noqa: E402
 from sim_page import SimPage  # noqa: E402
-from score import rate_limit_warning, score_call, summarise  # noqa: E402
+from score import promises_booking, rate_limit_warning, score_call, summarise  # noqa: E402
 
 from clinic_voice.bargein import words  # noqa: E402
 from clinic_voice.booking import clinic_now  # noqa: E402
@@ -66,6 +66,7 @@ class Call:
         self.mic: list[bytes] = []       # frames waiting to be "spoken"
         self.heard: dict[int, str] = {}  # server turn -> text it heard
         self.replied: set[int] = set()   # turns with reply_done
+        self.replies: dict[int, str] = {}  # server turn -> what the agent said (made-up calls; logs/ only)
         self.ended: set[int] = set()     # turns whose audio finished playing
         self.closed = False
 
@@ -106,6 +107,7 @@ class Call:
                     self.heard[msg["turn"]] = msg["text"]
                 elif kind == "reply_done":
                     self.replied.add(msg["turn"])
+                    self.replies[msg["turn"]] = msg.get("text", "")
         except websockets.exceptions.ConnectionClosed:
             pass
         finally:
@@ -131,7 +133,7 @@ class Call:
         await self.until(lambda: turn in self.ended, f"turn {turn}'s answer to finish")
 
 
-async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str]]:
+async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str, str]]:
     async with websockets.connect(URL, origin=ORIGIN) as ws:
         await ws.send(json.dumps({"type": "start", "sample_rate": 16000, "encoding": "linear16"}))
         call = Call(ws)
@@ -151,14 +153,15 @@ async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str]]:
             call.mic.extend(frames_of(audio_path(spec["name"], n, spec["voice"], line["say"])))
             await call.until(lambda: call.latest_turn() > last, f"the server to hear line {n}")
             last = call.latest_turn()
-            results.append((line["say"], call.heard.get(last, "")))
+            results.append((line["say"], call.heard.get(last, ""), last))
         await call.finished(last)
         await ws.send(json.dumps({"type": "stop"}))
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10)
         extra = len(call.heard) - len(spec["turns"])
         if extra:
             print(f"      ! server counted {len(call.heard)} turns for {len(spec['turns'])} lines")
-        return results
+        # Each line with what the agent said back (heard may be cut short by a later reply).
+        return [(said, heard, call.replies.get(turn, "")) for said, heard, turn in results]
 
 
 def start_server(log_path: pathlib.Path) -> subprocess.Popen:
@@ -196,12 +199,16 @@ async def main() -> None:
     state_path = log_path.with_suffix(".state.jsonl")
     today = clinic_now().date()
     scores = []
+    promises = 0
     try:
         for spec in script["calls"]:
             print(f"\n== {spec['name']} ({spec['voice']})")
-            for said, heard in await run_call(spec, script["gap_ms"] / 1000):
+            for said, heard, reply in await run_call(spec, script["gap_ms"] / 1000):
                 mark = "  " if words(said) == words(heard) else "~ "  # punctuation ignored
                 print(f"   {mark}said: {said!r:52} heard: {heard!r}")
+                flag = "!! " if promises_booking(reply) else ""
+                promises += bool(flag)
+                print(f"        {flag}agent: {reply!r}")
             await asyncio.sleep(1.0)
             rows = state_path.read_text().splitlines() if state_path.exists() else []
             state = json.loads(rows[-1]) if len(rows) == len(scores) + 1 else None  # this call's row
@@ -214,6 +221,7 @@ async def main() -> None:
         server.terminate()
         server.wait(timeout=10)
     print(f"\nbooking details (D-021, shadow mode): {summarise(scores)}")
+    print(f"replies saying booked/confirmed (none allowed before B4): {promises}")
     print(f"\nlatency log: {log_path.relative_to(ROOT)}")
     print(report(load(log_path)))
     print("(simulated page: a real browser adds ~20 ms before sound; numbers are best case)")
