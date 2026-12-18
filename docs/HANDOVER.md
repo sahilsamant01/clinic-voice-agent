@@ -102,7 +102,16 @@ its first sentence while the rest is written (~50-100 ms at p50).
    ask next, the day's free times as ranges; never the name. Last run:
    day 6/6, 0 booked/confirmed, every offered time free. Open items are at
    the end of D-024.)
-3. B4: read-back and the booking write, in code (THREAT T-002).
+3. B4 (D-025): BUILT 2026-12-18, NOT COMMITTED. Code reads back in its own
+   words, books only when the model's readback "yes", the caller's own yes
+   word and unchanged details agree; confirms in its own words; one booking
+   per call; cancel/move refused (no caller identity until telephony).
+   401 tests pass; 17 breakages caught (11 makes its test hang, not fail).
+   Waiting on ONE full scripted run (Groq out on 2026-12-18): check the
+   allowance first. Look for: 0 model replies flagged booked/confirmed;
+   no booking without a yes (the script never answers a read-back, so
+   expect ~0 bookings); cancel gets the call-back line; latency no worse.
+   Then a live call by the user (~2 cents) to book one for real. Then commit.
 4. B5: booking completion rate on the scripted set; give scripted callers
    lines that answer the agent's questions (D-024 third run).
 5. Live checks of items 3 and 4 above (~2 cents).
