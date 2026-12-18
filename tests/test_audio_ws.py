@@ -1958,6 +1958,8 @@ def test_eval_state_says_whether_it_was_booked(client, cal, stt, vad, llm, tmp_p
     _turns(client, 2)
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
     assert row["booked"] is True
+    # D-026: the slot code actually booked, which can differ from the final details
+    assert row["booked_slot"] == {"name": "Priya Shah", "date": day.isoformat(), "time": at.strftime("%H:%M")}
 
 
 @pytest.mark.settings(**B4, clinic_note=True)
@@ -1992,3 +1994,17 @@ def test_a_thrown_away_hidden_reply_never_counts(client, cal, stt, vad, llm, cap
     assert "'mismatched': 1" in caplog.text
     assert msgs[-1]["text"] == "Which day suits you?" and "by" not in msgs[-1]
     assert "known name=False date=False time=False" in caplog.text
+
+
+@pytest.mark.settings(**B4, eval_state_path="EVAL_TMP")
+def test_the_booked_slot_keeps_what_was_booked(client, cal, stt, vad, llm, tmp_path):
+    # D-026: after booking, the caller gives another name: the details move
+    # on, but the record of what code booked does not.
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priya Shah", day, at),
+                                        _reply("Great.", readback="yes"), _reply("Okay.", "Sam Lee")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Priya Shah.", "Yes.", "Actually it's Sam Lee."]}
+    _turns(client, 3)
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["name"] == "Sam Lee" and row["booked_slot"]["name"] == "Priya Shah"

@@ -1,7 +1,7 @@
 # HANDOVER
 
 Read this first, with BUILD_PROMPT.md and CONSTRAINTS.md. Updated 2026-12-17
-(booking: B1 calendar, B2 booking details (shadow mode), D-022 rate limits, D-023 day words, D-024 clinic note and D-025 booking committed).
+(booking: B1 calendar, B2 booking details (shadow mode), D-022 rate limits, D-023 day words, D-024 clinic note, D-025 booking, D-026 booking eval and D-027 practice model committed).
 
 ## Where it stands
 A browser voice loop built by hand, no managed voice platform. The caller
@@ -110,26 +110,15 @@ its first sentence while the rest is written (~50-100 ms at p50).
    one full scripted run (check Groq first): 0 model replies flagged
    booked/confirmed, no booking without a yes, cancel gets the call-back
    line, latency no worse.
-4. B5 (D-026): BUILT 2026-12-18, NOT COMMITTED. Scripted callers now answer
-   the read-back (book-simple, change-mind; new call fix-at-readback says
-   no, changes the time, then yes); every call has a "booked" expectation;
-   cancel/move must hear "call you back". The runner prints: completed,
-   WRONG bookings (must be 0), name right, call-back line, turns to a
-   booking, and EXCLUDES calls that can't book on the run's date (tomorrow
-   a weekend, or a demo booking holds the slot). Caller audio remade (free,
-   eval_audio/ is git-ignored). 418 tests pass; 11 breakages caught; the
-   runner's scoring was dry-run offline. 2026-12-18: fix-at-readback run
-   alone (logs/eval-b5-one.out): read back 2 pm, "No, make it two thirty"
-   gave a second read-back, "Yes" booked 2:30 pm; completed 1/1, 0 wrong,
-   0 model "booked" lines, p50 1145 ms. Practice run on gpt-oss-20b
-   (D-027, NOT for quoting; logs/eval-b5-practice.out): completed 3/3,
-   WRONG 0, name right 3/3, call-back line 2/2, 0 model "booked" lines;
-   short-answers excluded (tomorrow a Saturday). That model said "Shall I
-   book that?" itself twice and repeated questions; qwen did not.
-   D-027 (practice model) is also uncommitted. NEXT: check Groq, then ONE full
-   run (7 calls, ~35 requests, ~11 cents). It also covers B4's open
-   scripted checks. A second run on another day before quoting a
-   completion rate. Then commit.
+4. B5 (D-026) and D-027 (practice model) COMMITTED 2026-12-18 as measuring
+   equipment: scripted callers answer the read-back; the runner reports
+   completed, WRONG bookings (must be 0), name right, call-back line, turns
+   to a booking, and excludes calls that can't book on the run's date.
+   Checked by an offline dry run, fix-at-readback alone on qwen (booked),
+   and a practice run on gpt-oss-20b (3/3, 0 wrong; logs/eval-b5-practice.out).
+   NEXT: check Groq, then the first full qwen run (7 calls, ~35 requests,
+   ~11 cents); add its numbers to D-026. A second qwen run on another day
+   before quoting a completion rate.
 5. Live checks of items 3 and 4 above (~2 cents).
 
 ## Cost so far

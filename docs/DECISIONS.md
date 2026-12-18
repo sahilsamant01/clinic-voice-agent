@@ -1229,3 +1229,68 @@ answered. Turn 8: Groq's daily requests ran out (wait 864 s), so the agent
 said goodbye and hung up ("service busy", D-022). First audio p50 1280 ms.
 Committed on this call; the scripted run (no booking without a yes over
 6 calls, cancel gets the call-back line) is still to do.
+
+## D-026 Booking completion on the scripted set (2026-12-18, booking B5)
+
+**Context.** B4 (D-025) books, but the scripted calls were written before
+read-backs existed and never answer "Shall I book that?". There is no
+number yet for how often a call ends in the right booking, or proof that
+it never books the wrong thing.
+
+**Decision.** Scripted callers answer in the order code now fixes (day,
+time, name, then code's read-back), so a fixed script can complete a
+booking. If the agent asks something unexpected the script falls out of
+step and that call fails: an honest result.
+- Calls: book-simple and change-mind now say "Ten is fine." / "Yes..." at
+  the right points; short-answers already ends "Yes."; a new call,
+  fix-at-readback, says no at the read-back, changes the time, then yes.
+  Cancel, move and off-topic must NOT book; cancel and move must hear the
+  call-back line.
+- Eval state records the slot code actually booked.
+- Numbers: bookings completed (expected slot booked / calls expected to
+  book); WRONG bookings (booked when it shouldn't, or another slot): must
+  be 0; name right in the booking (shown apart: Deepgram mishears names);
+  turns to a booking.
+- A booking that can't happen on the run's date (tomorrow is a weekend,
+  or a demo booking already holds the slot) is excluded, with the reason
+  printed: demo bookings move with the date.
+
+**Limits.** Six or seven calls are a small sample: quote a completion rate
+only after a second run on another day. Two calls' lines changed and one
+was added, so latency from here is not strictly comparable with earlier
+runs. A caller that reacts (a second model playing the caller) would test
+more, at double the Groq requests and new speech per line: the next step
+for a fuller evaluation.
+
+**Checked before commit (2026-12-18).** Offline dry run of the runner's
+scoring (it caught Monday 11:30 being a demo booking: fix-at-readback moved
+to the afternoon, where demo bookings never are). fix-at-readback alone on
+qwen: completed, 0 wrong. Practice run on gpt-oss-20b (D-027, not for
+quoting): completed 3/3, WRONG 0, call-back line 2/2. Committed as
+measuring equipment; the first full qwen run is still to do.
+
+## D-027 A free practice model for scripted runs (2026-12-18)
+
+**Context.** Groq's free tier allows 100 requests a day PER MODEL (Groq
+rate-limits page, checked 2026-12-18). A full run uses ~35 of qwen's 100,
+so work stalls for a day after two or three runs.
+
+**Probe (our real request: prompt, strict JSON reply, a realistic line).**
+gpt-oss-120b: 2/2 rejected by Groq's JSON check; `reasoning_effort: none`
+is refused (HTTP 400). gpt-oss-20b (reasoning_effort low, 600 tokens: its
+hidden reasoning counts toward the limit): 3/3 accepted, first token ~530
+ms; less careful than qwen (once left day and time blank, once said "Shall
+I book that?" itself, once wrote "14:30" in speech).
+
+**Decision.** gpt-oss-20b is the PRACTICE model: runs while a change is in
+progress, to catch script and flow problems, on its own 100 requests a
+day. No code change: the model is a setting
+(`GROQ_MODEL=openai/gpt-oss-20b GROQ_REASONING_EFFORT=low LLM_MAX_TOKENS=600`).
+The runner prints the model so a practice run is never mistaken for a qwen
+one. Every quoted number and every commit decision stays on qwen, the
+model a caller talks to.
+
+**Not done.** Extra free accounts or keys to multiply the quota: against
+Groq's terms. The real fix is the paid Developer plan with a spending cap
+(cost to be checked and agreed first); it also keeps a live demo from
+hitting the daily cap.

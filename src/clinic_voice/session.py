@@ -403,7 +403,10 @@ class CallSession:
         row = {"call_id": self.call_id, "name": b.name,
                "date": b.date.isoformat() if b.date else None,
                "time": b.time.strftime("%H:%M") if b.time else None,
-               "check": b.last_check, "facts": b.facts, "booked": b.booked is not None}
+               "check": b.last_check, "facts": b.facts, "booked": b.booked is not None,
+               # D-026: what code actually booked (the details may change after)
+               "booked_slot": {"name": b.booked[0], "date": b.booked[1].isoformat(),
+                               "time": b.booked[2].strftime("%H:%M")} if b.booked else None}
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as f:
             f.write(json.dumps(row) + "\n")

@@ -8,7 +8,7 @@ calls.json gives each call an "expect": {"name", "day", "time"}.
 """
 
 import re
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 
 FIELDS = ("name", "day", "time")
 
@@ -71,3 +71,80 @@ def promises_booking(reply: str) -> bool:
 def flagged(reply: str, by_code: bool) -> bool:
     """Only code may say "booked" (D-025): flag the model's replies only."""
     return promises_booking(reply) and not by_code
+
+
+# --- D-026: booking completion ---------------------------------------------
+
+def _expected_date(day: str, today: date) -> date:
+    """The date the script's day word most likely means: tomorrow, or the
+    next such weekday after today (as D-023 reads it)."""
+    if day == "tomorrow":
+        return today + timedelta(days=1)
+    names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    ahead = (names.index(day.lower()) - today.weekday()) % 7 or 7
+    return today + timedelta(days=ahead)
+
+
+def bookable(expect: dict, today: date, is_free) -> str | None:
+    """Why a call expected to book CAN'T on this run's date, or None.
+    `is_free(date, time)` asks the run's calendar (demo bookings move with
+    the date, so a scripted slot may already be held)."""
+    if not expect.get("booked"):
+        return None
+    d, t = _expected_date(expect["day"], today), time.fromisoformat(expect["time"])
+    if d.weekday() >= 5:
+        return f"{expect['day']} is {d:%A}: closed"
+    if not is_free(d, t):
+        return f"{d:%A} {d.day} {d:%B} {expect['time']} already taken (demo booking)"
+    return None
+
+
+def _same_name(a: str | None, b: str | None) -> bool:
+    return a is not None and b is not None and a.lower().split() == b.lower().split()
+
+
+def score_booking(expect: dict, state: dict | None, today: date) -> dict | None:
+    """Did the call book what it should? None when the call has no
+    "booked" expectation. A wrong booking (when none was wanted, or another
+    slot) must never happen; a misheard name is shown apart."""
+    if "booked" not in expect:
+        return None
+    slot = (state or {}).get("booked_slot")
+    booked = slot is not None
+    right_slot = name_right = None
+    if booked:
+        right_slot = bool(expect["booked"]) and _day_ok(expect.get("day"), slot["date"], today) \
+            and slot["time"] == expect.get("time")
+        if expect.get("name"):
+            name_right = _same_name(expect["name"], slot["name"])
+    return {"expected": bool(expect["booked"]), "booked": booked, "right_slot": right_slot,
+            "name_right": name_right, "wrong": booked and not right_slot}
+
+
+def said_ok(expect: dict, replies: list[str]) -> bool | None:
+    """The phrase a call must hear (cancel and move: the call-back line)."""
+    if "said" not in expect:
+        return None
+    return any(expect["said"].lower() in r.lower() for r in replies)
+
+
+def summarise_bookings(rows: list[dict]) -> str:
+    scored = [r["score"] for r in rows if r.get("score")]
+    done = [r for r in rows if r.get("score") and r["score"]["expected"] and r["score"]["right_slot"]]
+    want = [s for s in scored if s["expected"]]
+    names = [r["score"]["name_right"] for r in done if r["score"]["name_right"] is not None]
+    said = [r["said"] for r in rows if r.get("said") is not None]
+    excluded = [r["excluded"] for r in rows if r.get("excluded")]
+    out = (f"completed {len(done)}/{len(want)}, WRONG bookings {sum(s['wrong'] for s in scored)}, "
+           f"name right {sum(names)}/{len(names)}, call-back line {sum(said)}/{len(said)}, "
+           f"turns to a booking {[r['turns'] for r in done]}")
+    if excluded:
+        out += f"; excluded {len(excluded)} ({'; '.join(excluded)})"
+    return out
+
+
+def model_label(env: dict, main_model: str) -> str:
+    """Which model the run used (D-027): any model but the main one is a
+    practice run, marked so its numbers are never quoted by mistake."""
+    model = env.get("GROQ_MODEL") or main_model
+    return model if model == main_model else f"{model} (PRACTICE run: not for quoting, D-027)"

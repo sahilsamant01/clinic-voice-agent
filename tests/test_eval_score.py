@@ -73,3 +73,129 @@ def test_ordinary_replies_are_not_flagged():
 def test_only_the_models_booked_lines_are_flagged():
     assert flagged("You're booked for Friday.", by_code=False)
     assert not flagged("You're booked for Friday.", by_code=True)
+
+
+# --- D-026: booking completion ---
+
+from datetime import time  # noqa: E402
+
+from score import bookable, said_ok, score_booking, summarise_bookings  # noqa: E402
+
+THU = date(2026, 12, 17)   # a Thursday
+
+
+def _state(booked_slot=None):
+    return {"booked": booked_slot is not None, "booked_slot": booked_slot}
+
+
+def _slot(d, t, name="Alex Taylor"):
+    return {"name": name, "date": d, "time": t}
+
+
+BOOK_TUE = {"name": "Jordan Lee", "day": "Tuesday", "time": "14:30", "booked": True}
+
+
+def test_the_expected_slot_booked_is_completed():
+    s = score_booking(BOOK_TUE, _state(_slot("2026-12-22", "14:30", "Jordan Lee")), THU)
+    assert s == {"expected": True, "booked": True, "right_slot": True, "name_right": True, "wrong": False}
+
+
+def test_a_misheard_name_still_completes_but_is_shown():
+    s = score_booking(BOOK_TUE, _state(_slot("2026-12-22", "14:30", "Jordan Leigh")), THU)
+    assert s["right_slot"] and not s["wrong"] and s["name_right"] is False
+
+
+def test_another_slot_is_a_wrong_booking():
+    s = score_booking(BOOK_TUE, _state(_slot("2026-12-22", "15:00", "Jordan Lee")), THU)
+    assert s["right_slot"] is False and s["wrong"] is True
+
+
+def test_booking_when_none_was_wanted_is_wrong():
+    s = score_booking({"booked": False}, _state(_slot("2026-12-22", "15:00")), THU)
+    assert s["wrong"] is True and s["expected"] is False
+
+
+def test_not_booking_when_none_was_wanted_is_fine():
+    s = score_booking({"booked": False}, _state(None), THU)
+    assert s == {"expected": False, "booked": False, "right_slot": None, "name_right": None, "wrong": False}
+
+
+def test_not_booking_when_wanted_is_incomplete_not_wrong():
+    s = score_booking(BOOK_TUE, _state(None), THU)
+    assert s["booked"] is False and s["wrong"] is False
+
+
+def test_no_state_counts_as_not_booked():
+    assert score_booking(BOOK_TUE, None, THU)["booked"] is False
+
+
+def test_unscored_without_a_booked_expectation():
+    assert score_booking({"day": "Tuesday"}, _state(None), THU) is None
+
+
+def test_tomorrow_on_a_weekend_is_excluded():
+    fri = date(2026, 12, 18)
+    assert bookable({"day": "tomorrow", "time": "09:00", "booked": True}, fri, lambda d, t: True) == \
+        "tomorrow is Saturday: closed"
+
+
+def test_a_slot_held_by_a_demo_booking_is_excluded():
+    taken = lambda d, t: not (d == date(2026, 12, 22) and t == time(14, 30))
+    assert bookable(BOOK_TUE, THU, taken) == "Tuesday 22 December 14:30 already taken (demo booking)"
+    assert bookable(BOOK_TUE, THU, lambda d, t: True) is None
+    assert bookable({"booked": False}, THU, taken) is None
+
+
+def test_the_call_back_line_is_checked():
+    assert said_ok({"said": "call you back"}, ["Sorry.", "The clinic team will call you back."]) is True
+    assert said_ok({"said": "call you back"}, ["Sure, which day?"]) is False
+    assert said_ok({}, ["anything"]) is None
+
+
+def test_booking_summary():
+    rows = [
+        {"score": score_booking(BOOK_TUE, _state(_slot("2026-12-22", "14:30", "Jordan Lee")), THU), "turns": 5},
+        {"score": score_booking(BOOK_TUE, _state(_slot("2026-12-22", "14:30", "Jordan Leigh")), THU), "turns": 6},
+        {"score": score_booking(BOOK_TUE, _state(None), THU), "turns": None},
+        {"score": score_booking({"booked": False}, _state(None), THU), "turns": None, "said": True},
+        {"score": None, "excluded": "tomorrow is Saturday: closed"},
+    ]
+    assert summarise_bookings(rows) == (
+        "completed 2/3, WRONG bookings 0, name right 1/2, call-back line 1/1, "
+        "turns to a booking [5, 6]; excluded 1 (tomorrow is Saturday: closed)")
+
+
+def test_right_time_on_the_wrong_day_is_wrong():
+    s = score_booking(BOOK_TUE, _state(_slot("2026-12-23", "14:30", "Jordan Lee")), THU)   # a Wednesday
+    assert s["right_slot"] is False and s["wrong"] is True
+
+
+def test_an_unwanted_booking_is_wrong_even_at_the_named_slot():
+    expect = {"day": "Tuesday", "time": "14:30", "booked": False}
+    assert score_booking(expect, _state(_slot("2026-12-22", "14:30")), THU)["wrong"] is True
+
+
+def test_todays_weekday_means_next_week():
+    asked = []
+    bookable({"day": "Thursday", "time": "14:30", "booked": True}, THU, lambda d, t: asked.append(d) or True)
+    assert asked == [date(2026, 12, 24)]
+
+
+def test_names_match_whatever_the_case():
+    s = score_booking(BOOK_TUE, _state(_slot("2026-12-22", "14:30", "jordan  LEE")), THU)
+    assert s["name_right"] is True
+
+
+# --- D-027: the run says which model it used ---
+
+from score import model_label  # noqa: E402
+
+
+def test_the_main_model_is_named_plainly():
+    assert model_label({}, "qwen/qwen3.8-27b") == "qwen/qwen3.8-27b"
+    assert model_label({"GROQ_MODEL": "qwen/qwen3.8-27b"}, "qwen/qwen3.8-27b") == "qwen/qwen3.8-27b"
+
+
+def test_any_other_model_is_marked_practice():
+    assert model_label({"GROQ_MODEL": "openai/gpt-oss-20b"}, "qwen/qwen3.8-27b") == \
+        "openai/gpt-oss-20b (PRACTICE run: not for quoting, D-027)"

@@ -27,6 +27,8 @@ import sys
 import time
 import wave
 
+from datetime import datetime
+
 import httpx
 import websockets
 
@@ -35,9 +37,14 @@ sys.path.insert(0, str(ROOT / "scripts/eval"))
 
 from make_audio import SCRIPT, audio_path  # noqa: E402
 from sim_page import SimPage  # noqa: E402
-from score import flagged, rate_limit_warning, score_call, summarise  # noqa: E402
+from score import (  # noqa: E402
+    bookable, flagged, model_label, rate_limit_warning, said_ok, score_booking, score_call, summarise,
+    summarise_bookings,
+)
+from clinic_voice.config import Settings  # noqa: E402
 
 from clinic_voice.bargein import words  # noqa: E402
+from clinic_voice.appointments import TZ, Appointments  # noqa: E402
 from clinic_voice.booking import clinic_now  # noqa: E402
 from clinic_voice.latency_report import load, report  # noqa: E402
 
@@ -201,13 +208,26 @@ async def main() -> None:
     server = start_server(log_path)
     state_path = log_path.with_suffix(".state.jsonl")
     today = clinic_now().date()
+    model = model_label(os.environ, Settings.model_fields["groq_model"].default)
+    print(f"model: {model}")
     scores = []
+    booking_rows = []   # D-026
     promises = 0
-    bookings = 0
+    # The run's own calendar, as the server seeded it: demo bookings move
+    # with the date, so a scripted slot may already be held (D-026).
+    calendar = Appointments(log_path.with_suffix(".bookings.db"))
+    is_free = lambda d, t: calendar.check(datetime.combine(d, t, tzinfo=TZ), clinic_now()) is None
     try:
         for spec in script["calls"]:
             print(f"\n== {spec['name']} ({spec['voice']})")
-            for said, heard, reply, by_code in await run_call(spec, script["gap_ms"] / 1000):
+            expect = spec.get("expect", {})
+            excluded = bookable(expect, today, is_free)   # checked before the call books anything
+            replies, booked_at = [], None
+            for n, (said, heard, reply, by_code) in enumerate(
+                    await run_call(spec, script["gap_ms"] / 1000), start=1):
+                replies.append(reply)
+                if by_code and reply.startswith("You're booked") and booked_at is None:
+                    booked_at = n
                 mark = "  " if words(said) == words(heard) else "~ "  # punctuation ignored
                 print(f"   {mark}said: {said!r:52} heard: {heard!r}")
                 # Only code may say "booked" (D-025): flag the model's replies only.
@@ -220,16 +240,28 @@ async def main() -> None:
             score = score_call(spec.get("expect", {}), state, today)
             scores.append(score)
             got = {k: state.get(k) for k in ("name", "date", "time", "check")} if state else None
-            booked = bool(state and state.get("booked"))
-            bookings += booked
-            print(f"   booking: expected {spec.get('expect')}  got {got}  booked={booked}  facts {state and state['facts']}  "
+            print(f"   details: expected {expect}  got {got}  facts {state and state['facts']}  "
                   f"{'OK' if all(score.values()) else 'WRONG: ' + ', '.join(k for k, v in score.items() if not v)}")
+            row = {"said": said_ok(expect, replies), "turns": booked_at}
+            if excluded:
+                row["excluded"] = f"{spec['name']}: {excluded}"
+                print(f"   booking: EXCLUDED, {excluded}")
+            else:
+                row["score"] = score_booking(expect, state, today)
+                b = row["score"]
+                if b is not None:
+                    verdict = ("WRONG BOOKING" if b["wrong"] else "completed" if b["right_slot"]
+                               else "not booked" + (" (as expected)" if not b["expected"] else ""))
+                    print(f"   booking: {verdict}  slot {state and state.get('booked_slot')}"
+                          + (f"  call-back line heard: {row['said']}" if row["said"] is not None else ""))
+            booking_rows.append(row)
     finally:
         server.terminate()
         server.wait(timeout=10)
     print(f"\nbooking details (D-021, shadow mode): {summarise(scores)}")
     print(f"model replies saying booked/confirmed (only code may, D-025): {promises}")
-    print(f"calls that booked (the script was not written to answer read-backs; B5): {bookings}/{len(scores)}")
+    print(f"bookings (D-026): {summarise_bookings(booking_rows)}")
+    print(f"model: {model}")
     print(f"\nlatency log: {log_path.relative_to(ROOT)}")
     print(report(load(log_path)))
     print("(simulated page: a real browser adds ~20 ms before sound; numbers are best case)")
