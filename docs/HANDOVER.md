@@ -108,8 +108,18 @@ its first sentence while the rest is written (~50-100 ms at p50).
    one full scripted run (check Groq first): 0 model replies flagged
    booked/confirmed, no booking without a yes, cancel gets the call-back
    line, latency no worse.
-4. B5: booking completion rate on the scripted set; give scripted callers
-   lines that answer the agent's questions (D-024 third run).
+4. B5 (D-026): BUILT 2026-12-18, NOT COMMITTED. Scripted callers now answer
+   the read-back (book-simple, change-mind; new call fix-at-readback says
+   no, changes the time, then yes); every call has a "booked" expectation;
+   cancel/move must hear "call you back". The runner prints: completed,
+   WRONG bookings (must be 0), name right, call-back line, turns to a
+   booking, and EXCLUDES calls that can't book on the run's date (tomorrow
+   a weekend, or a demo booking holds the slot). Caller audio remade (free,
+   eval_audio/ is git-ignored). 418 tests pass; 11 breakages caught; the
+   runner's scoring was dry-run offline. NEXT: check Groq, then ONE full
+   run (7 calls, ~35 requests, ~11 cents). It also covers B4's open
+   scripted checks. A second run on another day before quoting a
+   completion rate. Then commit.
 5. Live checks of items 3 and 4 above (~2 cents).
 
 ## Cost so far
