@@ -38,6 +38,8 @@ uv run pytest -q                                          # 181 tests, no networ
 uv run python -m clinic_voice.latency_report logs/<file>.jsonl
 uv run python scripts/eval/make_audio.py                 # once: caller audio (free)
 uv run python scripts/run_eval.py [call names]           # scripted run, ~9 cents for all 6
+GROQ_MODEL=openai/gpt-oss-20b GROQ_REASONING_EFFORT=low LLM_MAX_TOKENS=600 \
+  uv run python scripts/run_eval.py                       # practice run on its own quota (D-027)
 ```
 Keys: `.env` holds DEEPGRAM_API_KEY and GROQ_API_KEY. Never commit it.
 Tests that wait for a reply hang instead of failing when broken: run them
@@ -119,7 +121,12 @@ its first sentence while the rest is written (~50-100 ms at p50).
    runner's scoring was dry-run offline. 2026-12-18: fix-at-readback run
    alone (logs/eval-b5-one.out): read back 2 pm, "No, make it two thirty"
    gave a second read-back, "Yes" booked 2:30 pm; completed 1/1, 0 wrong,
-   0 model "booked" lines, p50 1145 ms. NEXT: check Groq, then ONE full
+   0 model "booked" lines, p50 1145 ms. Practice run on gpt-oss-20b
+   (D-027, NOT for quoting; logs/eval-b5-practice.out): completed 3/3,
+   WRONG 0, name right 3/3, call-back line 2/2, 0 model "booked" lines;
+   short-answers excluded (tomorrow a Saturday). That model said "Shall I
+   book that?" itself twice and repeated questions; qwen did not.
+   D-027 (practice model) is also uncommitted. NEXT: check Groq, then ONE full
    run (7 calls, ~35 requests, ~11 cents). It also covers B4's open
    scripted checks. A second run on another day before quoting a
    completion rate. Then commit.
