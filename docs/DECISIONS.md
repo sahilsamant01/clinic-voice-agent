@@ -1182,3 +1182,50 @@ score is the fixed script, to address in B5 (lines that answer the agent).
 Open: the model sometimes ignores "Ask next" (change-mind asked the name
 twice first); a misheard off-topic question got a free time; the agent
 acts as if it can cancel (B4).
+
+## D-025 Read-back and booking in code (2026-12-18, booking B4)
+
+**Context.** Code knows the details (D-021, D-023) and the calendar (D-020,
+D-024), but nothing was ever booked. THREAT T-002: once the agent can
+change records, the model proposes and code decides.
+
+**Decision.**
+- When name, day and time are known, the slot is free and the name looks
+  like a name (at most 4 words; letters, spaces, hyphens, apostrophes),
+  code speaks its own read-back instead of the model's answer: "Just to
+  check: NAME, DAY at TIME. Shall I book that?" and remembers exactly
+  those details. The JSON reply arrives whole before anything is spoken,
+  so swapping it costs no time.
+- Next turn, code books only if BOTH the model's `readback` is "yes" AND
+  the caller's own words hold a yes word with no negation in its clause,
+  AND the details are unchanged since the read-back. Then
+  `Appointments.book()` checks everything again, and code says the
+  confirmation ("You're booked for DAY at TIME. See you then.").
+- A clear no or a changed detail drops the read-back; the model asks what
+  to change; a changed, complete, free booking is read back again. Unclear
+  or the two disagree: code asks once more ("Sorry, shall I book that? Yes
+  or no."); a second unclear answer drops it.
+- Taken in the meantime: "Sorry, that time was just taken." One booking
+  per call.
+- Only code says "booked". `reply_done` carries `"by": "code"` for code's
+  sentences, so the eval flags only the model's.
+- A hidden early reply (D-013) decides nothing until it is adopted: an
+  unadopted guess can never book.
+
+**Cancel and move: not on this line.** Code cannot tell whose booking it
+is: the browser gives no caller number, so anyone could cancel anyone's
+booking by saying a name. The agent says the clinic team will call them
+back. Revisit with telephony (caller number as a second check).
+
+**Why both yes checks.** The model alone can be talked into "yes" by a
+caller (T-002); a word list alone misreads "yes, but make it eleven". A
+booking needs both, and a wrong "no" only costs a repeated question.
+
+**Live call (2026-12-18, the user, hidden early replies off to save Groq
+requests).** Day, time, then name; code read back on turn 4; the caller's
+yes booked it on turn 5 (one new calendar row, Tue 22 Dec 2:30 pm); the
+name appears in no log. Turn 6: Groq rejected the JSON, the plain fallback
+answered. Turn 8: Groq's daily requests ran out (wait 864 s), so the agent
+said goodbye and hung up ("service busy", D-022). First audio p50 1280 ms.
+Committed on this call; the scripted run (no booking without a yes over
+6 calls, cancel gets the call-back line) is still to do.

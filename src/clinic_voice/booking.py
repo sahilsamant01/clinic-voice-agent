@@ -26,6 +26,10 @@ _WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday":
 _DAY_WORD = re.compile(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow)\b")
 _NEGATION = re.compile(r"\b(not|no|never|except)\b|n't\b")
 _CLAUSE_END = re.compile(r"[.,!?;]")
+_YES = re.compile(r"\b(yes|yeah|yep|yup|correct|sure|okay|ok|perfect)\b"
+                  r"|\bthat's right\b|\bplease do\b|\bbook it\b|\bgo ahead\b|\bsounds good\b")
+_NO = re.compile(r"\b(not|no|nope|never|wrong)\b|n't\b")
+MAX_NAME_WORDS = 4
 
 
 def day_from_words(text: str, today: date, days: set[date]) -> date | None:
@@ -52,6 +56,29 @@ def day_from_words(text: str, today: date, days: set[date]) -> date | None:
     return d if d in days else None
 
 
+def _clauses(text: str) -> list[str]:
+    return _CLAUSE_END.split(text.lower().replace("\u2019", "'"))
+
+
+def is_yes(text: str) -> bool:
+    """The caller's own words say yes (D-025): a yes word in a clause with
+    no negation. "Yes, no problem" is yes; "that's not right" is not."""
+    return any(_YES.search(c) and not _NO.search(c) for c in _clauses(text))
+
+
+def is_no(text: str) -> bool:
+    """The caller's own words say no or not (D-025)."""
+    return any(_NO.search(c) for c in _clauses(text))
+
+
+def sayable_name(name: str | None) -> bool:
+    """A name code will speak back (D-025): at most 4 words, letters with
+    spaces, hyphens or apostrophes. Anything else is asked for again."""
+    if not name or len(name.split()) > MAX_NAME_WORDS or not name[0].isalpha():
+        return False
+    return all(ch.isalpha() or ch in " -'" for ch in name)
+
+
 def offered_days(today: date) -> list[date]:
     return [today + timedelta(days=d) for d in range(DAYS_OFFERED + 1)]
 
@@ -62,6 +89,10 @@ class BookingState:
     date: Date | None = None
     time: Time | None = None
     last_check: str | None = None   # "free" or a calendar reason code ("taken", ...)
+    pending: tuple | None = None    # D-025: the exact details code read back, waiting for a yes
+    booked: tuple | None = None     # D-025: what code booked (one per call)
+    declined: tuple | None = None   # D-025: details the caller said no to: not read back again
+    asked_again: bool = False       # D-025: the "yes or no?" was already asked once
     facts: dict = field(default_factory=lambda: {"ok": 0, "missing": 0, "invalid": 0})
 
     def merge(self, f: Facts) -> None:
@@ -75,6 +106,12 @@ class BookingState:
 
     def count(self, status: str) -> None:
         self.facts[status] += 1
+
+    def details(self) -> tuple | None:
+        """(name, date, time) when all are known, else None."""
+        if self.name is None or self.date is None or self.time is None:
+            return None
+        return (self.name, self.date, self.time)
 
     def slot(self) -> datetime | None:
         if self.date is None or self.time is None:
@@ -91,4 +128,5 @@ class BookingState:
     def summary(self) -> dict:
         """For logs: which details are known, never what they are."""
         return {"name": self.name is not None, "date": self.date is not None,
-                "time": self.time is not None, "check": self.last_check, "facts": dict(self.facts)}
+                "time": self.time is not None, "check": self.last_check, "facts": dict(self.facts),
+                "booked": self.booked is not None}

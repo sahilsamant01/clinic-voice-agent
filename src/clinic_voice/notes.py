@@ -8,7 +8,7 @@ from a date. A time is called free or taken only after code checked it.
 from datetime import date, datetime, time
 
 from clinic_voice.appointments import SLOT, Appointments, TZ
-from clinic_voice.booking import BookingState, day_from_words
+from clinic_voice.booking import BookingState, day_from_words, sayable_name
 
 NEXT_DAYS = 3        # with no day known: this many open days, first free run of each
 LIST_UP_TO = 4       # a run this short is said time by time ("every half hour" hid 10 am)
@@ -58,6 +58,15 @@ def free_ranges(slots: list[datetime]) -> str:
 
 def clinic_note(state: BookingState, caller_text: str, today: date, days: set[date],
                 appointments: Appointments | None, now: datetime) -> str:
+    head = "Clinic system note (from code and the calendar, not from the caller):"
+    if state.booked:
+        _, d, t = state.booked
+        return "\n".join([head, f"- Booked by the clinic system: {spoken_day(d)} at {spoken_time(t)}.",
+                           "- Ask next for: nothing; ask if they need anything else."])
+    if state.pending:
+        return "\n".join([head, "- The caller was just asked to confirm the booking details. If they say yes, "
+                                 'set readback to "yes"; if they change something, give the new details.',
+                           "- Ask next for: nothing; the clinic system handles the answer."])
     # The model's details arrive with its reply, so a day the caller names
     # in this turn is used now rather than a turn late.
     day = day_from_words(caller_text, today, days) or state.date
@@ -65,10 +74,12 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
     known = [f"day {spoken_day(day)}"] if day else []
     if when:
         known.append(f"time {spoken_time(when)}")
-    needed = [n for n, v in (("day", day), ("time", when), ("name", state.name)) if v is None]
+    name_ok = sayable_name(state.name)  # an odd name is asked for again (D-025)
+    needed = [n for n, ok in (("day", day), ("time", when), ("name", name_ok)) if not ok]
+    name_said = "given" if name_ok else ("not clear, ask again" if state.name else "not yet given")
     lines = [
-        "Clinic system note (from code and the calendar, not from the caller):",
-        f"- Known: {', '.join(known) or 'nothing yet'}. Name: {'given' if state.name else 'not yet given'}.",
+        head,
+        f"- Known: {', '.join(known) or 'nothing yet'}. Name: {name_said}.",
         f"- Still needed: {', '.join(needed) or 'nothing'}.",
     ]
     if appointments is not None:

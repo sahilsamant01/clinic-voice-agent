@@ -1,15 +1,15 @@
 # HANDOVER
 
 Read this first, with BUILD_PROMPT.md and CONSTRAINTS.md. Updated 2026-12-17
-(booking: B1 calendar, B2 booking details (shadow mode), D-022 rate limits, D-023 day words and D-024 clinic note committed).
+(booking: B1 calendar, B2 booking details (shadow mode), D-022 rate limits, D-023 day words, D-024 clinic note and D-025 booking committed).
 
 ## Where it stands
 A browser voice loop built by hand, no managed voice platform. The caller
 speaks; the speech is transcribed live; a turn is detected; the LLM writes a
 reply (often before the turn is over, on a hidden start); it is spoken
 sentence by sentence; the caller can interrupt. Latency is logged on every
-turn. **No booking is made yet**: the agent only talks about appointments and
-never claims to book. A calendar exists (B1, D-020), and each reply carries
+turn. **Bookings are made by code** (D-025): code reads the details back and
+books only on a clear yes; the model never claims to book. A calendar exists (B1, D-020), and each reply carries
 the booking details as enforced JSON that code checks in shadow mode (B2,
 D-021): nothing the caller hears changes yet. A JSON reply Groq rejects is
 asked again as plain text. On a Groq rate limit the agent says it is slow,
@@ -102,16 +102,12 @@ its first sentence while the rest is written (~50-100 ms at p50).
    ask next, the day's free times as ranges; never the name. Last run:
    day 6/6, 0 booked/confirmed, every offered time free. Open items are at
    the end of D-024.)
-3. B4 (D-025): BUILT 2026-12-18, NOT COMMITTED. Code reads back in its own
-   words, books only when the model's readback "yes", the caller's own yes
-   word and unchanged details agree; confirms in its own words; one booking
-   per call; cancel/move refused (no caller identity until telephony).
-   401 tests pass; 17 breakages caught (11 makes its test hang, not fail).
-   Waiting on ONE full scripted run (Groq out on 2026-12-18): check the
-   allowance first. Look for: 0 model replies flagged booked/confirmed;
-   no booking without a yes (the script never answers a read-back, so
-   expect ~0 bookings); cancel gets the call-back line; latency no worse.
-   Then a live call by the user (~2 cents) to book one for real. Then commit.
+3. (Done 2026-12-18, D-025: code reads back, books on a yes from both the
+   model and the caller's words, confirms in its own words; cancel/move
+   refused. A live call by the user booked one appointment.) STILL TO DO:
+   one full scripted run (check Groq first): 0 model replies flagged
+   booked/confirmed, no booking without a yes, cancel gets the call-back
+   line, latency no worse.
 4. B5: booking completion rate on the scripted set; give scripted callers
    lines that answer the agent's questions (D-024 third run).
 5. Live checks of items 3 and 4 above (~2 cents).

@@ -55,7 +55,7 @@ def test_rate_limited_replies_are_counted_from_the_server_log():
 
 # --- D-024: replies that say something is booked (nothing can be, before B4) ---
 
-from score import promises_booking  # noqa: E402
+from score import flagged, promises_booking  # noqa: E402
 
 
 def test_booked_or_confirmed_is_flagged():
@@ -68,3 +68,8 @@ def test_ordinary_replies_are_not_flagged():
     assert not promises_booking("Nine am on Friday is free. Can I get your name?")
     assert not promises_booking("I can't book that yet, but I've noted it.")
     assert not promises_booking("")
+
+
+def test_only_the_models_booked_lines_are_flagged():
+    assert flagged("You're booked for Friday.", by_code=False)
+    assert not flagged("You're booked for Friday.", by_code=True)

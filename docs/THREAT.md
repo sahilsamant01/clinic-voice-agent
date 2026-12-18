@@ -26,6 +26,11 @@ model; booking only for the verified caller; confirmation read back.
 **B3 (D-024):** code adds a calendar note as a system message each turn.
 It never contains caller words: the name shows only as "given", so a
 caller can't put text into the model's most trusted input.
+**B4 (D-025):** the model never books. Code reads the details back in its
+own words and books only when the model's yes, the caller's own yes word
+and the unchanged details all agree; the calendar checks the slot again.
+Cancel and move are refused on this line: no way to tell whose booking it
+is until telephony gives a caller number.
 
 ## T-003 Health information leaving the building
 Callers say names, dates of birth and symptoms. Their words go to Deepgram

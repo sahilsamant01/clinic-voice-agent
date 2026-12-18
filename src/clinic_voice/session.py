@@ -59,12 +59,13 @@ from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError
 from clinic_voice.pauses import PauseCapper
-from clinic_voice.appointments import Appointments
-from clinic_voice.booking import BookingState, clinic_now, day_from_words, offered_days
+from clinic_voice.appointments import TZ, Appointments, Refused
+from clinic_voice.booking import BookingState, clinic_now, day_from_words, is_no, is_yes, offered_days, sayable_name
 from clinic_voice.facts import Facts, plain_messages, read_reply
 from clinic_voice.notes import clinic_note
 from clinic_voice.prompts import (
-    BUSY_GOODBYE, FALLBACK_REPLY, GO_AHEAD, GREETING, RATE_LIMITED_REPLY, SYSTEM_PROMPT, system_prompt,
+    ASK_AGAIN, BUSY_GOODBYE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, ONE_PER_CALL,
+    RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, readback_line, system_prompt,
 )
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
@@ -278,6 +279,7 @@ class CallSession:
         self.barge_ins = 0
         self.empty_retries = 0
         self.code_dates = 0  # turns where code filled the day the model left blank (D-023)
+        self.told_one_per_call = False  # D-025
         self.plain_fallbacks = 0  # JSON replies Groq rejected, asked again in plain text (D-021)
         self.rate_limits = 0           # replies Groq refused with a rate limit (D-022)
         self.rate_limits_in_row = 0
@@ -401,7 +403,7 @@ class CallSession:
         row = {"call_id": self.call_id, "name": b.name,
                "date": b.date.isoformat() if b.date else None,
                "time": b.time.strftime("%H:%M") if b.time else None,
-               "check": b.last_check, "facts": b.facts}
+               "check": b.last_check, "facts": b.facts, "booked": b.booked is not None}
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as f:
             f.write(json.dumps(row) + "\n")
@@ -599,7 +601,7 @@ class CallSession:
         never kept in history."""
         if not self.settings.clinic_note:
             return messages
-        caller_text = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+        caller_text = self._caller_text(messages)
         now = clinic_now()
         note = clinic_note(self.booking, caller_text, now.date(), self.days, self.appointments, now)
         return [*messages, {"role": "system", "content": note}]
@@ -640,12 +642,16 @@ class CallSession:
         unspoken = ""          # reply text not yet sent to speech
         spoke_first = False
         facts, facts_status = Facts(), "missing"
+        first_token_at = None   # when the model's first piece came (a JSON reply is read whole)
+        facts_taken = False
+        by_code = False         # D-025: code's own sentence was said instead of the model's
+        caller_text = self._caller_text(messages)
 
         async def show(piece: str) -> None:
             """A piece of the spoken reply (the booking details never get here)."""
             nonlocal unspoken, spoke_first
             if not parts:
-                first_at = time.monotonic()
+                first_at = first_token_at or time.monotonic()
                 if gate:
                     await gate.wait()  # hidden until adopted
                 # When the token really came: for an adopted guess, that
@@ -670,6 +676,8 @@ class CallSession:
                 try:
                     async for piece in self.llm.stream(messages, plain=plain):
                         raw += piece
+                        if first_token_at is None and raw.strip():
+                            first_token_at = time.monotonic()
                         if as_json is None and raw.strip():
                             as_json = raw.lstrip().startswith("{")
                             if not as_json:
@@ -691,6 +699,12 @@ class CallSession:
                 if as_json:
                     answer, facts, facts_status = read_reply(raw, self.days)
                     if answer:
+                        if gate:
+                            await gate.wait()  # a hidden reply decides nothing: it can never book (D-025)
+                        self._take_facts(number, facts, facts_status, caller_text)
+                        facts_taken = True
+                        if said := self._booking_step(number, facts, caller_text):
+                            answer, by_code = said, True
                         await show(answer)
                 else:
                     # A plain fallback was asked for plain text: not "missing".
@@ -743,9 +757,8 @@ class CallSession:
             self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
             await self._say(number, reply)
         self.rate_limits_in_row = 0
-        # The caller's own words for this turn: the last thing they said.
-        caller_text = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-        self._take_facts(number, facts, facts_status, caller_text)
+        if not facts_taken:
+            self._take_facts(number, facts, facts_status, caller_text)
         self._add_reply(number, reply)  # after: it records what code knows now
         usage = self.llm.last_usage or {}
         log.info(
@@ -753,7 +766,66 @@ class CallSession:
             number, len(reply), usage.get("prompt_tokens"), usage.get("completion_tokens"),
             self.llm.remaining_tokens,
         )
-        await self._send({"type": "reply_done", "turn": number, "text": reply})
+        done = {"type": "reply_done", "turn": number, "text": reply}
+        if by_code:
+            done["by"] = "code"  # the eval flags "booked" only in the model's replies
+        await self._send(done)
+
+    @staticmethod
+    def _caller_text(messages: list[dict]) -> str:
+        """The caller's own words for this turn: the last thing they said."""
+        return next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+
+    def _booking_step(self, number: int, facts: Facts, caller_text: str) -> str | None:
+        """D-025: what code says instead of the model's answer, or None.
+        The model proposes; code reads back, books and confirms. Logs say
+        what happened, never the details."""
+        b = self.booking
+        if self.appointments is None:
+            return None
+        now_details = b.details()
+        if b.booked:
+            if now_details and now_details[1:] != b.booked[1:] and not self.told_one_per_call:
+                self.told_one_per_call = True
+                return ONE_PER_CALL
+            return None
+        if b.pending:
+            if now_details == b.pending and facts.readback == "yes" and is_yes(caller_text):
+                return self._book(number)
+            changed = now_details != b.pending
+            if changed or facts.readback == "no" or is_no(caller_text):
+                log.info("turn %d readback declined; changed=%s", number, changed)
+                if not changed:
+                    b.declined = b.pending  # not read back again unless something changes
+                b.pending = None
+            elif not b.asked_again:
+                b.asked_again = True
+                log.info("turn %d readback unclear; asking again", number)
+                return ASK_AGAIN
+            else:
+                log.info("turn %d readback unclear twice; dropped", number)
+                b.declined, b.pending = b.pending, None
+                return None
+        if (now_details and now_details != b.declined and b.last_check == "free"
+                and sayable_name(b.name)):
+            b.pending, b.asked_again = now_details, False
+            log.info("turn %d readback", number)
+            return readback_line(*now_details)
+        return None
+
+    def _book(self, number: int) -> str:
+        b = self.booking
+        name, day, at = b.pending
+        b.pending = None
+        try:
+            self.appointments.book(datetime.combine(day, at, tzinfo=TZ), name, clinic_now())
+        except Refused as e:
+            b.last_check = e.reason
+            log.info("turn %d booking refused: %s", number, e.reason)
+            return JUST_TAKEN if e.reason == "taken" else CANT_BOOK
+        b.booked = (name, day, at)
+        log.info("turn %d booked", number)
+        return booked_line(day, at)
 
     def _take_facts(self, number: int, facts: Facts, status: str, caller_text: str = "") -> None:
         """Shadow mode (D-021): fill the checklist from the reply's details and

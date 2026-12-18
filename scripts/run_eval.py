@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "scripts/eval"))
 
 from make_audio import SCRIPT, audio_path  # noqa: E402
 from sim_page import SimPage  # noqa: E402
-from score import promises_booking, rate_limit_warning, score_call, summarise  # noqa: E402
+from score import flagged, rate_limit_warning, score_call, summarise  # noqa: E402
 
 from clinic_voice.bargein import words  # noqa: E402
 from clinic_voice.booking import clinic_now  # noqa: E402
@@ -67,6 +67,7 @@ class Call:
         self.heard: dict[int, str] = {}  # server turn -> text it heard
         self.replied: set[int] = set()   # turns with reply_done
         self.replies: dict[int, str] = {}  # server turn -> what the agent said (made-up calls; logs/ only)
+        self.by_code: set[int] = set()     # turns where code spoke its own sentence (D-025)
         self.ended: set[int] = set()     # turns whose audio finished playing
         self.closed = False
 
@@ -108,6 +109,8 @@ class Call:
                 elif kind == "reply_done":
                     self.replied.add(msg["turn"])
                     self.replies[msg["turn"]] = msg.get("text", "")
+                    if msg.get("by") == "code":
+                        self.by_code.add(msg["turn"])
         except websockets.exceptions.ConnectionClosed:
             pass
         finally:
@@ -161,7 +164,7 @@ async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str, str]]:
         if extra:
             print(f"      ! server counted {len(call.heard)} turns for {len(spec['turns'])} lines")
         # Each line with what the agent said back (heard may be cut short by a later reply).
-        return [(said, heard, call.replies.get(turn, "")) for said, heard, turn in results]
+        return [(said, heard, call.replies.get(turn, ""), turn in call.by_code) for said, heard, turn in results]
 
 
 def start_server(log_path: pathlib.Path) -> subprocess.Popen:
@@ -200,28 +203,33 @@ async def main() -> None:
     today = clinic_now().date()
     scores = []
     promises = 0
+    bookings = 0
     try:
         for spec in script["calls"]:
             print(f"\n== {spec['name']} ({spec['voice']})")
-            for said, heard, reply in await run_call(spec, script["gap_ms"] / 1000):
+            for said, heard, reply, by_code in await run_call(spec, script["gap_ms"] / 1000):
                 mark = "  " if words(said) == words(heard) else "~ "  # punctuation ignored
                 print(f"   {mark}said: {said!r:52} heard: {heard!r}")
-                flag = "!! " if promises_booking(reply) else ""
+                # Only code may say "booked" (D-025): flag the model's replies only.
+                flag = "!! " if flagged(reply, by_code) else ""
                 promises += bool(flag)
-                print(f"        {flag}agent: {reply!r}")
+                print(f"        {flag}{'code' if by_code else 'agent'}: {reply!r}")
             await asyncio.sleep(1.0)
             rows = state_path.read_text().splitlines() if state_path.exists() else []
             state = json.loads(rows[-1]) if len(rows) == len(scores) + 1 else None  # this call's row
             score = score_call(spec.get("expect", {}), state, today)
             scores.append(score)
             got = {k: state.get(k) for k in ("name", "date", "time", "check")} if state else None
-            print(f"   booking: expected {spec.get('expect')}  got {got}  facts {state and state['facts']}  "
+            booked = bool(state and state.get("booked"))
+            bookings += booked
+            print(f"   booking: expected {spec.get('expect')}  got {got}  booked={booked}  facts {state and state['facts']}  "
                   f"{'OK' if all(score.values()) else 'WRONG: ' + ', '.join(k for k, v in score.items() if not v)}")
     finally:
         server.terminate()
         server.wait(timeout=10)
     print(f"\nbooking details (D-021, shadow mode): {summarise(scores)}")
-    print(f"replies saying booked/confirmed (none allowed before B4): {promises}")
+    print(f"model replies saying booked/confirmed (only code may, D-025): {promises}")
+    print(f"calls that booked (the script was not written to answer read-backs; B5): {bookings}/{len(scores)}")
     print(f"\nlatency log: {log_path.relative_to(ROOT)}")
     print(report(load(log_path)))
     print("(simulated page: a real browser adds ~20 ms before sound; numbers are best case)")

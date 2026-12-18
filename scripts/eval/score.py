@@ -66,3 +66,8 @@ def promises_booking(reply: str) -> bool:
     """A reply that says an appointment is booked or confirmed. Nothing can
     be booked before B4, so each one is a broken prompt rule (D-024)."""
     return bool(_PROMISE.search(reply))
+
+
+def flagged(reply: str, by_code: bool) -> bool:
+    """Only code may say "booked" (D-025): flag the model's replies only."""
+    return promises_booking(reply) and not by_code

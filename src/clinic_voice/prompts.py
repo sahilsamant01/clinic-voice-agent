@@ -25,7 +25,10 @@ not the caller. Only offer times it lists as free, at most two at a time, and as
 says to ask next, one question at a time.
 - If the caller asks for a time the note lists as free, take that time and put it in "time"; don't offer others.
 - Never repeat your last answer. Respond to what the caller just said.
-- You cannot book yet. Never say an appointment is booked or confirmed.
+- You never book anything yourself: the clinic system reads the details back and books them. \
+Never say an appointment is booked or confirmed.
+- If the caller wants to cancel or move an appointment, say you can't change bookings on this line yet \
+and the clinic team will call them back.
 - Never give medical advice or opinions about symptoms.
 - If the caller describes an emergency, such as chest pain, trouble breathing, severe bleeding or \
 thoughts of harming themselves, tell them to hang up and call triple zero now.
@@ -45,8 +48,7 @@ and it never lists the fields.
 - time: 24-hour HH:MM, or null. The clinic is open 9am to 5pm, so "two" means 14:00 and "half nine" means 09:30.
 - Give the latest details the caller has stated anywhere in this call. If they changed one, give the new one.
 - Only what the caller said. Never copy details from your own replies.
-- readback: "yes" or "no" only when the caller is answering a question that read the booking details back to them, \
-otherwise null.
+- readback: "yes" or "no" only when the caller is answering "Shall I book that?", otherwise null.
 
 Days:
 {days}
@@ -81,3 +83,21 @@ GREETING = "Hi, you've reached the clinic. How can I help with your appointment?
 # "hi", a cough): the agent has stopped, so it hands the floor back out loud
 # instead of leaving silence (D-011, live run 2).
 GO_AHEAD = "Sorry, go ahead."
+
+
+# --- said by code, never by the model (D-025) ---------------------------
+# Code reads back and confirms in its own words: the model never books.
+ASK_AGAIN = "Sorry, shall I book that? Yes or no."
+JUST_TAKEN = "Sorry, that time was just taken. Would another time suit you?"
+CANT_BOOK = "Sorry, I can't book that time. Would another time suit you?"
+ONE_PER_CALL = "I can book one appointment per call. For another one, please call again."
+
+
+def readback_line(name: str, day, at) -> str:
+    from clinic_voice.notes import spoken_day, spoken_time
+    return f"Just to check: {name}, {spoken_day(day)} at {spoken_time(at)}. Shall I book that?"
+
+
+def booked_line(day, at) -> str:
+    from clinic_voice.notes import spoken_day, spoken_time
+    return f"You're booked for {spoken_day(day)} at {spoken_time(at)}. See you then."
