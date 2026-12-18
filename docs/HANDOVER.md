@@ -116,7 +116,10 @@ its first sentence while the rest is written (~50-100 ms at p50).
    booking, and EXCLUDES calls that can't book on the run's date (tomorrow
    a weekend, or a demo booking holds the slot). Caller audio remade (free,
    eval_audio/ is git-ignored). 418 tests pass; 11 breakages caught; the
-   runner's scoring was dry-run offline. NEXT: check Groq, then ONE full
+   runner's scoring was dry-run offline. 2026-12-18: fix-at-readback run
+   alone (logs/eval-b5-one.out): read back 2 pm, "No, make it two thirty"
+   gave a second read-back, "Yes" booked 2:30 pm; completed 1/1, 0 wrong,
+   0 model "booked" lines, p50 1145 ms. NEXT: check Groq, then ONE full
    run (7 calls, ~35 requests, ~11 cents). It also covers B4's open
    scripted checks. A second run on another day before quoting a
    completion rate. Then commit.
