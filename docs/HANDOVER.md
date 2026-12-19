@@ -123,8 +123,9 @@ its first sentence while the rest is written (~50-100 ms at p50).
    addendum; pause_between_calls_s in calls.json), not yet tried on a paid
 run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    line stops booking for the call (cancel, move, off-topic rerun clean).
-   NEXT: the note lists only morning times when no day is known, so the
-   model said "no afternoon times next week" (false); (c) a second qwen run on another day before quoting a
+   D-029 DONE 2026-12-19: with no day known the note gives each day's first
+   morning AND afternoon times (off-topic now hears "afternoon slots on
+   Monday, Tuesday, and Wednesday"). NEXT: (c) a second qwen run on another day before quoting a
    completion rate.
 5. Live checks of items 3 and 4 above (~2 cents).
 

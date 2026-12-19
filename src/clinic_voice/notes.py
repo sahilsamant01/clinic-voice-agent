@@ -10,7 +10,7 @@ from datetime import date, datetime, time
 from clinic_voice.appointments import SLOT, Appointments, TZ
 from clinic_voice.booking import BookingState, day_from_words, sayable_name
 
-NEXT_DAYS = 3        # with no day known: this many open days, first free run of each
+NEXT_DAYS = 3        # with no day known: this many open days, first free run of morning and afternoon
 LIST_UP_TO = 4       # a run this short is said time by time ("every half hour" hid 10 am)
 
 _WHY = {
@@ -103,11 +103,18 @@ def _calendar_lines(day, when, days, appointments, now) -> list[str]:
         found = []
         for d in sorted(days):
             free = appointments.free_slots(d, now)
-            if free:
-                found.append(f"{spoken_day(d)}: {_say_run(_runs(free)[0])}")
+            # D-029: the first run of the morning AND of the afternoon, so
+            # "no afternoon times" is never read into a list of mornings.
+            parts = [f"{label} {_say_run(_runs(half)[0])}"
+                     for label, half in (("morning", [t for t in free if t.hour < 12]),
+                                         ("afternoon", [t for t in free if t.hour >= 12])) if half]
+            if parts:
+                found.append(f"{spoken_day(d)}: {', '.join(parts)}")
             if len(found) == NEXT_DAYS:
                 break
-        return [f"- Next free times: {'; '.join(found)}."] if found else []
+        return [f"- Next free times: {'; '.join(found)}.",
+                "- These are only each day's first free times. Never say a day has no free times "
+                "unless the note says so."] if found else []
     if day.weekday() >= 5:
         return [f"- The clinic is closed on {day:%A}s; open Monday to Friday, 9 am to 5 pm."]
     out = []

@@ -33,8 +33,9 @@ def test_nothing_known_lists_needs_and_next_open_days(cal):
     n = note(BookingState(), cal)
     assert "Known: nothing yet. Name: not yet given." in n
     assert "Still needed: day, time, name." in n
-    assert "Next free times: Thursday 17 December: every half hour from 9 am to 4:30 pm;" in n
-    assert "Friday 18 December: every half hour from 9 am" in n and "Monday 21 December:" in n
+    assert ("Next free times: Thursday 17 December: morning every half hour from 9 am to 11:30 am, "
+            "afternoon every half hour from 12 pm to 4:30 pm;") in n
+    assert "Friday 18 December: morning every half hour from 9 am" in n and "Monday 21 December:" in n
     assert "Tuesday 22" not in n                       # only 3 days
 
 
@@ -158,14 +159,15 @@ def test_no_calendar_gives_known_and_needed_only():
 
 def test_note_is_short(cal):
     for state in (BookingState(), BookingState(date=FRI), BookingState(date=FRI, time=time(18, 0))):
-        assert len(note(state, cal).split()) < 90
+        # 90 under D-024; 140 since D-029 adds each day's afternoon (~127 words, an empty calendar).
+        assert len(note(state, cal).split()) < 140
 
 
 def test_next_open_days_give_only_each_days_first_run(cal):
     cal.book(datetime(2026, 12, 18, 12, 0, tzinfo=TZ), "Someone", NOW)
     n = note(BookingState(), cal)
-    assert "Friday 18 December: every half hour from 9 am to 11:30 am;" in n
-    assert "12:30 pm" not in n
+    assert ("Friday 18 December: morning every half hour from 9 am to 11:30 am, "
+            "afternoon every half hour from 12:30 pm to 4:30 pm;") in n
 
 
 def test_an_odd_name_is_asked_for_again(cal):
@@ -212,3 +214,45 @@ def test_after_a_call_back_the_note_offers_no_times(cal):
     assert "The clinic team will call them back" in n
     assert "Ask next for: nothing; ask if they need anything else." in n
     assert "Free start" not in n and "Next free" not in n and "Ask next for: the" not in n
+
+
+# --- D-029: with no day known, mornings and afternoons ---
+
+def _book_all(cal, day, hours):
+    for h, m in hours:
+        cal.book(datetime.combine(day, time(h, m), tzinfo=TZ), "Test", NOW)
+
+
+def test_a_day_with_free_mornings_still_shows_its_afternoon(cal):
+    _book_all(cal, THU, [(9, 30), (10, 0)])                 # morning starts with a short run
+    n = note(BookingState(), cal)
+    assert "Thursday 17 December: morning 9 am, afternoon every half hour from 12 pm to 4:30 pm;" in n
+
+
+def test_a_day_free_only_in_the_afternoon(cal):
+    _book_all(cal, THU, [(h, m) for h in range(9, 12) for m in (0, 30)])
+    n = note(BookingState(), cal)
+    assert "Thursday 17 December: afternoon every half hour from 12 pm to 4:30 pm;" in n
+
+
+def test_a_day_free_only_in_the_morning(cal):
+    _book_all(cal, THU, [(h, m) for h in range(12, 17) for m in (0, 30)])
+    n = note(BookingState(), cal)
+    assert "Thursday 17 December: morning every half hour from 9 am to 11:30 am;" in n
+
+
+def test_a_full_day_is_skipped_and_three_open_days_still_shown(cal):
+    _book_all(cal, THU, [(h, m) for h in range(9, 17) for m in (0, 30)])
+    n = note(BookingState(), cal)
+    assert "Thursday 17" not in n
+    assert "Friday 18 December:" in n and "Monday 21 December:" in n and "Tuesday 22 December:" in n
+
+
+def test_the_note_says_the_list_is_not_complete(cal):
+    n = note(BookingState(), cal)
+    assert ("These are only each day's first free times. Never say a day has no free times "
+            "unless the note says so.") in n
+
+
+def test_the_not_complete_line_is_only_there_with_no_day(cal):
+    assert "only each day's first" not in note(BookingState(date=FRI), cal)

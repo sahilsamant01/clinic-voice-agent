@@ -1359,3 +1359,33 @@ p95 of 16 turns 2710 ms. New slip seen: with no day known the note lists
 only the first free times of three days (mornings), so the model told the
 off-topic caller there were no afternoon times next week. Not booked; a
 note fix for later.
+
+## D-029 With no day known, the note shows mornings and afternoons (2026-12-19)
+
+**Context.** In the D-028 run, a Saturday caller said "any day after three
+in the afternoon" and the model said there were no afternoon times next
+week. The note (D-024) listed only each day's FIRST free run: "Monday 21
+December: 9 am, 9:30 am; Tuesday 22 December: 9:30 am, 10 am; Wednesday 23
+December: 9 am", though each day was free most of the afternoon.
+
+**Decision.** With no day known, each of the next three open days shows its
+first free run in the morning AND in the afternoon (from 12 pm), and the
+note says: only the first free times are shown; once the caller picks a
+day the note lists all its free times; never say a day has no free times
+unless the note says so. Once a day is known nothing changes (that day's
+full free times, D-024). No prompt change.
+
+**Cost.** The note with no day known grows from ~75 to ~127 words (an
+empty calendar), about 60 more tokens per request; the length test's cap
+moves from 90 to 140 words.
+
+**Not chosen.** Every free time of three days: long notes made the model
+skip times (D-024). A span such as "9 am to 4:30 pm": hides the gaps.
+
+**Result (2026-12-19, qwen, off-topic, logs/eval-d029.out).** To "any day
+after three in the afternoon": "We have afternoon slots on Monday,
+Tuesday, and Wednesday. Which of those days works best for you?" (before:
+"no afternoon appointments available next week"); after "Wednesday works":
+"What time after three in the afternoon suits you best?". Not booked, 0
+rate-limit refusals, one JSON fallback; first audio p50 1112 ms; requests
+1.1K to 1.4K input tokens. One call only.
