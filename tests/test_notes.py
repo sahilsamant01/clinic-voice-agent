@@ -186,3 +186,29 @@ def test_after_booking(cal):
     n = note(s, cal)
     assert "- Booked by the clinic system: Friday 18 December at 10 am." in n
     assert "Priya" not in n and "anything else" in n
+
+
+# --- D-028: closed today said plainly; a call-back request stops booking ---
+
+def test_a_closed_today_is_said_before_the_next_free_times(cal):
+    sat_now = datetime(2026, 12, 19, 10, 0, tzinfo=TZ)
+    n = clinic_note(BookingState(), "", SAT, set(offered_days(SAT)), cal, sat_now)
+    assert "The clinic is closed today (Saturday)." in n
+    assert n.index("closed today") < n.index("Next free times: Monday 21 December")
+
+
+def test_an_open_today_says_nothing_about_closing(cal):
+    assert "closed today" not in note(BookingState(), cal)
+
+
+def test_a_closed_today_is_not_said_once_a_day_is_known(cal):
+    sat_now = datetime(2026, 12, 19, 10, 0, tzinfo=TZ)
+    n = clinic_note(BookingState(date=date(2026, 12, 21)), "", SAT, set(offered_days(SAT)), cal, sat_now)
+    assert "closed today" not in n
+
+
+def test_after_a_call_back_the_note_offers_no_times(cal):
+    n = note(BookingState(date=FRI, callback=True), cal)
+    assert "The clinic team will call them back" in n
+    assert "Ask next for: nothing; ask if they need anything else." in n
+    assert "Free start" not in n and "Next free" not in n and "Ask next for: the" not in n

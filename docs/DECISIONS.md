@@ -1319,3 +1319,43 @@ model a caller talks to.
 Groq's terms. The real fix is the paid Developer plan with a spending cap
 (cost to be checked and agreed first); it also keeps a live demo from
 hitting the daily cap.
+
+## D-028 Closed days said plainly; a call-back request stops booking (2026-12-19)
+
+**Context.** The first full qwen run of B5 (D-026) showed two slips, both
+fed by the clinic note (D-024). (1) On a Saturday, with no day known, the
+model offered "nine am today": the note listed Monday's free times, but
+nothing said the clinic was closed TODAY, and the day list tagged Saturday
+only "(today)". (2) In the move call the model gave the call-back line,
+then offered Friday times: code still saw "day known, time needed", so the
+note kept saying "Ask next for: the time" with Friday's free times.
+
+**Decision.** (1) The day list tags weekend days "closed"; when today is
+closed and no day is known, the note says "The clinic is closed today"
+before the next free times; a prompt rule says to name the day with any
+time offered. (2) When the model's spoken answer contains "call you back"
+(the prompt's call-back line; all 5 call-back replies in recent runs had
+it), code sets `callback` for the rest of the call: the note says the team
+will call back, offer no times, ask nothing more; and code gives no
+read-back, so a caller moving a booking can't be booked twice. Detected
+from the model's own line, not the caller's words: Deepgram heard "move my
+booking" as "move my book in".
+
+**Trade-off.** A caller who cancels and then wants a brand-new booking in
+the same call can't book it; the team calls back. The safer mistake for
+now. Slip (1) was occasional (the main run's other turns got it right), so
+one run can't prove the fix; it makes the slip less likely. No code guard
+on the spoken words: too heavy for a rare slip.
+
+**Logs.** `callback=1` and `closed_today` as codes, never words.
+
+**Result (2026-12-19, qwen, logs/eval-d028.out).** cancel, move and
+off-topic, with the 30 s pause: 0 rate-limit refusals. Cancel and move:
+call-back line once each, then "Is there anything else?"; no times offered,
+0 read-backs, `callback=1` in both. Off-topic on a Saturday: "we are closed
+today. Would you like to book for Monday, Tuesday, or Wednesday?" First
+audio p50 1062 ms; one slow turn (Deepgram 1142 ms + Groq 1437 ms) made the
+p95 of 16 turns 2710 ms. New slip seen: with no day known the note lists
+only the first free times of three days (mornings), so the model told the
+off-topic caller there were no afternoon times next week. Not booked; a
+note fix for later.

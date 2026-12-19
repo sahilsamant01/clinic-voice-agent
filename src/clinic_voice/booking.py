@@ -93,6 +93,7 @@ class BookingState:
     booked: tuple | None = None     # D-025: what code booked (one per call)
     declined: tuple | None = None   # D-025: details the caller said no to: not read back again
     asked_again: bool = False       # D-025: the "yes or no?" was already asked once
+    callback: bool = False          # D-028: the call-back line was given: no booking this call
     facts: dict = field(default_factory=lambda: {"ok": 0, "missing": 0, "invalid": 0})
 
     def merge(self, f: Facts) -> None:
@@ -129,4 +130,4 @@ class BookingState:
         """For logs: which details are known, never what they are."""
         return {"name": self.name is not None, "date": self.date is not None,
                 "time": self.time is not None, "check": self.last_check, "facts": dict(self.facts),
-                "booked": self.booked is not None}
+                "booked": self.booked is not None, "callback": self.callback}

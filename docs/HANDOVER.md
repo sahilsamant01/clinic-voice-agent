@@ -121,9 +121,10 @@ its first sentence while the rest is written (~50-100 ms at p50).
    limit (3 refusals; two calls rerun a minute apart, clean).
    (a) DONE 2026-12-19: the runner pauses 30 s between calls (D-022
    addendum; pause_between_calls_s in calls.json), not yet tried on a paid
-   run. NEXT: (b) look at
-   "nine am today" offered on a Saturday, and move offering times after the
-   call-back line; (c) a second qwen run on another day before quoting a
+run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
+   line stops booking for the call (cancel, move, off-topic rerun clean).
+   NEXT: the note lists only morning times when no day is known, so the
+   model said "no afternoon times next week" (false); (c) a second qwen run on another day before quoting a
    completion rate.
 5. Live checks of items 3 and 4 above (~2 cents).
 

@@ -63,6 +63,11 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
         _, d, t = state.booked
         return "\n".join([head, f"- Booked by the clinic system: {spoken_day(d)} at {spoken_time(t)}.",
                            "- Ask next for: nothing; ask if they need anything else."])
+    if state.callback:
+        # D-028: they want an existing booking changed; nothing more to book.
+        return "\n".join([head, "- The caller wants to change an existing booking. The clinic team will "
+                                 "call them back. Don't offer times or ask for booking details.",
+                           "- Ask next for: nothing; ask if they need anything else."])
     if state.pending:
         return "\n".join([head, "- The caller was just asked to confirm the booking details. If they say yes, "
                                  'set readback to "yes"; if they change something, give the new details.',
@@ -82,6 +87,8 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
         f"- Known: {', '.join(known) or 'nothing yet'}. Name: {name_said}.",
         f"- Still needed: {', '.join(needed) or 'nothing'}.",
     ]
+    if day is None and today.weekday() >= 5:
+        lines.append(f"- The clinic is closed today ({today:%A}).")  # D-028
     if appointments is not None:
         lines += _calendar_lines(day, when, days, appointments, now)
     # Code picks the one question (day, then time, then name): left to the

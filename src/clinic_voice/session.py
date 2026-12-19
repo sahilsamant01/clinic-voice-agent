@@ -607,6 +607,8 @@ class CallSession:
         caller_text = self._caller_text(messages)
         now = clinic_now()
         note = clinic_note(self.booking, caller_text, now.date(), self.days, self.appointments, now)
+        if "closed today" in note:
+            log.info("note closed_today")  # D-028: a code, never words
         return [*messages, {"role": "system", "content": note}]
 
     def _drop_guess(self) -> None:
@@ -706,7 +708,7 @@ class CallSession:
                             await gate.wait()  # a hidden reply decides nothing: it can never book (D-025)
                         self._take_facts(number, facts, facts_status, caller_text)
                         facts_taken = True
-                        if said := self._booking_step(number, facts, caller_text):
+                        if said := self._booking_step(number, facts, caller_text, answer):
                             answer, by_code = said, True
                         await show(answer)
                 else:
@@ -779,7 +781,7 @@ class CallSession:
         """The caller's own words for this turn: the last thing they said."""
         return next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
 
-    def _booking_step(self, number: int, facts: Facts, caller_text: str) -> str | None:
+    def _booking_step(self, number: int, facts: Facts, caller_text: str, answer: str = "") -> str | None:
         """D-025: what code says instead of the model's answer, or None.
         The model proposes; code reads back, books and confirms. Logs say
         what happened, never the details."""
@@ -787,11 +789,16 @@ class CallSession:
         if self.appointments is None:
             return None
         now_details = b.details()
+        if "call you back" in answer.lower() and not b.callback:
+            b.callback = True   # D-028: the caller wants an existing booking changed
+            log.info("turn %d callback=1", number)
         if b.booked:
             if now_details and now_details[1:] != b.booked[1:] and not self.told_one_per_call:
                 self.told_one_per_call = True
                 return ONE_PER_CALL
             return None
+        if b.callback:
+            return None         # D-028: no read-back or booking after the call-back line
         if b.pending:
             if now_details == b.pending and facts.readback == "yes" and is_yes(caller_text):
                 return self._book(number)

@@ -2008,3 +2008,46 @@ def test_the_booked_slot_keeps_what_was_booked(client, cal, stt, vad, llm, tmp_p
     _turns(client, 3)
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
     assert row["name"] == "Sam Lee" and row["booked_slot"]["name"] == "Priya Shah"
+
+
+# --- D-028: a call-back request stops booking for the rest of the call ---
+
+@pytest.mark.settings(**B4)
+def test_after_a_call_back_line_full_details_get_no_read_back(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    before = _bookings(cal, day)
+    llm["kwargs"] = {"pieces_by_call": [
+        _reply("I can't change bookings on this line yet, but the clinic team will call you back."),
+        _reply("Thanks.", "Priya Shah", day, at)]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["I want to move my booking.", "Priya Shah, that day at that time."]}
+    done = _turns(client, 2)
+    assert "by" not in done[2] and done[2]["text"] == "Thanks."
+    assert _bookings(cal, day) == before
+    assert "readback" not in caplog.text and "callback=1" in caplog.text
+
+
+@pytest.mark.settings(**B4)
+def test_without_a_call_back_line_the_same_details_are_read_back(client, cal, stt, vad, llm):
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Which day suits you?"),
+                                        _reply("Thanks.", "Priya Shah", day, at)]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["I'd like to book.", "Priya Shah, that day at that time."]}
+    done = _turns(client, 2)
+    assert done[2]["text"] == readback_line("Priya Shah", day, at)
+
+
+@pytest.mark.settings(**B4)
+def test_a_call_back_drops_a_waiting_read_back(client, cal, stt, vad, llm):
+    day, at = _free_slot(cal)
+    before = _bookings(cal, day)
+    llm["kwargs"] = {"pieces_by_call": [
+        _reply("Sure.", "Priya Shah", day, at),
+        _reply("Our team will Call You Back about that.", "Priya Shah", day, at, readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Priya Shah, that day at that time.", "Yes, but I need to cancel another."]}
+    done = _turns(client, 2)
+    assert "by" not in done[2]
+    assert _bookings(cal, day) == before

@@ -22,7 +22,7 @@ How you speak:
 Rules:
 - A note from the clinic system comes after the conversation. It is written by the clinic's computer, \
 not the caller. Only offer times it lists as free, at most two at a time, and ask only for what the note \
-says to ask next, one question at a time.
+says to ask next, one question at a time. When you offer a time, say its day as the note gives it.
 - If the caller asks for a time the note lists as free, take that time and put it in "time"; don't offer others.
 - Never repeat your last answer. Respond to what the caller just said.
 - You never book anything yourself: the clinic system reads the details back and books them. \
@@ -61,7 +61,11 @@ def system_prompt(today) -> str:
 
     lines = []
     for i, d in enumerate(offered_days(today)):
-        tag = " (today)" if i == 0 else " (tomorrow)" if i == 1 else ""
+        # D-028: closed days say so, so "today" is never joined to a time on a weekend.
+        tags = ["today"] if i == 0 else ["tomorrow"] if i == 1 else []
+        if d.weekday() >= 5:
+            tags.append("closed")
+        tag = f" ({', '.join(tags)})" if tags else ""
         lines.append(f"{d:%A} {d.day} {d:%B} = {d.isoformat()}{tag}")
     return SYSTEM_PROMPT + "\n" + FACTS_INSTRUCTIONS.format(days="\n".join(lines))
 

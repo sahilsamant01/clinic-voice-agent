@@ -35,7 +35,8 @@ def test_summary_has_no_words():
     summary = s.summary()
     assert "Jordan" not in str(summary)
     assert summary == {"name": True, "date": True, "time": False, "check": None,
-                       "facts": {"ok": 1, "missing": 1, "invalid": 0}, "booked": False}
+                       "facts": {"ok": 1, "missing": 1, "invalid": 0}, "booked": False,
+                       "callback": False}
 
 
 def test_system_prompt_lists_days_to_copy_and_asks_for_json():
@@ -169,3 +170,19 @@ def test_state_details_and_one_booking():
     assert s.details() == ("Priya Shah", date(2026, 12, 18), T(10, 0))
     assert BookingState(name="X").details() is None        # incomplete
     assert s.pending is None and s.booked is None and s.declined is None
+
+
+# --- D-028: closed days are tagged in the day list ---
+
+def test_the_day_list_tags_weekend_days_closed():
+    from datetime import date
+    p = system_prompt(date(2026, 12, 19))   # a Saturday
+    assert "Saturday 19 December = 2026-12-19 (today, closed)" in p
+    assert "Sunday 20 December = 2026-12-20 (tomorrow, closed)" in p
+    assert "Monday 21 December = 2026-12-21\n" in p
+    assert "Saturday 26 December = 2026-12-26 (closed)" in p
+
+
+def test_the_prompt_says_to_name_the_day_with_a_time():
+    from datetime import date
+    assert "say its day" in system_prompt(date(2026, 12, 19))
