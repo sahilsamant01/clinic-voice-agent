@@ -116,9 +116,13 @@ its first sentence while the rest is written (~50-100 ms at p50).
    to a booking, and excludes calls that can't book on the run's date.
    Checked by an offline dry run, fix-at-readback alone on qwen (booked),
    and a practice run on gpt-oss-20b (3/3, 0 wrong; logs/eval-b5-practice.out).
-   NEXT: check Groq, then the first full qwen run (7 calls, ~35 requests,
-   ~11 cents); add its numbers to D-026. A second qwen run on another day
-   before quoting a completion rate.
+   First full qwen run done 2026-12-19 (numbers in D-026): completed 3/3,
+   WRONG 0, call-back 2/2. Back-to-back calls hit Groq's 8K tokens/minute
+   limit (3 refusals; two calls rerun a minute apart, clean).
+   NEXT: (a) a pause between calls in the runner (small plan); (b) look at
+   "nine am today" offered on a Saturday, and move offering times after the
+   call-back line; (c) a second qwen run on another day before quoting a
+   completion rate.
 5. Live checks of items 3 and 4 above (~2 cents).
 
 ## Cost so far

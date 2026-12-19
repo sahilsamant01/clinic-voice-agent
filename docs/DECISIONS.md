@@ -1267,7 +1267,20 @@ scoring (it caught Monday 11:30 being a demo booking: fix-at-readback moved
 to the afternoon, where demo bookings never are). fix-at-readback alone on
 qwen: completed, 0 wrong. Practice run on gpt-oss-20b (D-027, not for
 quoting): completed 3/3, WRONG 0, call-back line 2/2. Committed as
-measuring equipment; the first full qwen run is still to do.
+measuring equipment.
+
+**First full qwen run (2026-12-19, logs/eval-b5-qwen1*.out).** Bookings:
+completed 3/3 (book-simple, change-mind, fix-at-readback), WRONG 0, name
+right 3/3, call-back line 2/2, 0 model "booked" lines, turns to a booking
+[6, 5, 5]; short-answers excluded (tomorrow a Sunday). Groq's 8K-tokens-a-
+minute limit refused 3 replies in move and off-topic (calls run back to
+back); those two were rerun a minute apart with no refusals and the same
+results. Booking details: name 5/7, day 5/7, time 4/6. First audio p50
+1081 ms, p95 1281 ms (the main run; reruns ~1080 ms). Seen: off-topic
+offered "nine am today" on a Saturday when the caller had named no day;
+move offered Friday times after the call-back line. Neither booked; both
+are prompt or note issues to look at. One run only: a second on another
+day before quoting a completion rate.
 
 ## D-027 A free practice model for scripted runs (2026-12-18)
 
