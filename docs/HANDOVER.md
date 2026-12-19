@@ -125,8 +125,11 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    line stops booking for the call (cancel, move, off-topic rerun clean).
    D-029 DONE 2026-12-19: with no day known the note gives each day's first
    morning AND afternoon times (off-topic now hears "afternoon slots on
-   Monday, Tuesday, and Wednesday"). NEXT: (c) a second qwen run on another day before quoting a
-   completion rate.
+   Monday, Tuesday, and Wednesday"). D-030 built 2026-12-19: name_conf
+   (Deepgram's lowest confidence among the name's words) logged and printed
+   per call; measurement only. NEXT: (c) a second qwen run on another day before quoting a
+   completion rate. That run also collects name_conf: compare it with
+   name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).
 
 ## Cost so far

@@ -212,3 +212,22 @@ def test_every_call_but_the_last_is_followed_by_the_pause():
 
 def test_a_single_call_has_no_pause():
     assert pause_after(0, 1, 30) == 0.0
+
+
+# --- D-030: the name line ---
+
+from score import name_line  # noqa: E402
+
+
+def test_name_line_right_with_its_confidence():
+    assert name_line({"name": "Lee Chen"}, {"name": "lee chen", "name_conf": 0.934}) == \
+        "right, Deepgram confidence 0.93"
+
+
+def test_name_line_wrong_and_not_heard_as_said():
+    assert name_line({"name": "Priya Shah"}, {"name": "Priyasha", "name_conf": None}) == \
+        "WRONG, Deepgram confidence not heard as said"
+
+
+def test_name_line_when_the_call_expects_no_name():
+    assert name_line({}, {"name": "Sam", "name_conf": 0.5}).startswith("not scored")

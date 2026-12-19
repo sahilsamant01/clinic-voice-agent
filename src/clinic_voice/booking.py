@@ -131,3 +131,19 @@ class BookingState:
         return {"name": self.name is not None, "date": self.date is not None,
                 "time": self.time is not None, "check": self.last_check, "facts": dict(self.facts),
                 "booked": self.booked is not None, "callback": self.callback}
+
+
+def name_confidence(name: str | None, heard: list[tuple[str, float]]) -> float | None:
+    """D-030: Deepgram's lowest confidence among the name's words, each
+    matched to the last time it was heard (case and punctuation ignored).
+    None when a name word was never heard as such (the model rewrote it)."""
+    tokens = re.findall(r"[a-z']+", (name or "").lower())
+    if not tokens:
+        return None
+    found = []
+    for token in tokens:
+        confs = [c for w, c in heard if re.sub(r"[^a-z']", "", w.lower()) == token]
+        if not confs:
+            return None
+        found.append(confs[-1])
+    return min(found)

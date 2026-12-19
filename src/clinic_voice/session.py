@@ -60,7 +60,8 @@ from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError
 from clinic_voice.pauses import PauseCapper
 from clinic_voice.appointments import TZ, Appointments, Refused
-from clinic_voice.booking import BookingState, clinic_now, day_from_words, is_no, is_yes, offered_days, sayable_name
+from clinic_voice.booking import (BookingState, clinic_now, day_from_words, is_no, is_yes, name_confidence,
+                                  offered_days, sayable_name)
 from clinic_voice.facts import Facts, plain_messages, read_reply
 from clinic_voice.notes import clinic_note
 from clinic_voice.prompts import (
@@ -249,6 +250,8 @@ class CallSession:
         ))
         self.turn_number = 0
         self.final_texts: list[str] = []  # finals since the last turn was sent
+        self.heard_words: list[tuple[str, float]] = []  # D-030: every final word and its confidence
+        self.name_conf: float | None = None             # D-030: how sure Deepgram was of the name
         self.latest_interim = ""
         self.finals_cover_s = 0.0  # audio time the final text reaches so far
         self.finals_n = 0          # finals received this call
@@ -404,6 +407,7 @@ class CallSession:
                "date": b.date.isoformat() if b.date else None,
                "time": b.time.strftime("%H:%M") if b.time else None,
                "check": b.last_check, "facts": b.facts, "booked": b.booked is not None,
+               "name_conf": self.name_conf,  # D-030
                # D-026: what code actually booked (the details may change after)
                "booked_slot": {"name": b.booked[0], "date": b.booked[1].isoformat(),
                                "time": b.booked[2].strftime("%H:%M")} if b.booked else None}
@@ -850,7 +854,12 @@ class CallSession:
             if day:
                 facts, date_by = replaced(facts, date=day), "code"
                 self.code_dates += 1
+        name_before = self.booking.name
         self.booking.merge(facts)
+        if self.booking.name is not None and self.booking.name != name_before:
+            # D-030: a number only, never the name
+            self.name_conf = name_confidence(self.booking.name, self.heard_words)
+            log.info("turn %d name_conf=%s", number, "none" if self.name_conf is None else f"{self.name_conf:.2f}")
         slot = self.booking.slot()
         if slot and self.appointments:
             self.booking.last_check = self.appointments.check(slot, clinic_now()) or "free"
@@ -1119,6 +1128,7 @@ class CallSession:
                 self.last_final_at = time.monotonic()
                 if t.text:
                     self.final_texts.append(t.text)
+                self.heard_words.extend(t.words)
                 self.latest_interim = ""
                 self.finals_cover_s = max(self.finals_cover_s, t.start + t.duration)
             else:

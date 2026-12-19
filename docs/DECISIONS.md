@@ -1389,3 +1389,27 @@ Tuesday, and Wednesday. Which of those days works best for you?" (before:
 "What time after three in the afternoon suits you best?". Not booked, 0
 rate-limit refusals, one JSON fallback; first audio p50 1112 ms; requests
 1.1K to 1.4K input tokens. One call only.
+
+## D-030 Measure how sure Deepgram is about names (2026-12-19)
+
+**Context.** Scripted runs mishear names ("Sam Nguyen" as "Sam Gooyan",
+"Priya Shah" as "Priyasha"). Deepgram's keyterm prompting costs $0.0013 a
+minute extra on Nova-3 (~27% more speech-to-text, Deepgram pricing page)
+and only boosts names listed in advance; callers' names are not known
+before the call, and a list of common names can pull an unlisted name
+towards a listed one. The scripted callers are macOS `say` voices, so some
+of the mishearing may be the voice, not Deepgram.
+
+**Decision.** Measure first, change nothing the caller hears. Deepgram
+already sends a confidence for every word; code now keeps the final
+words' confidences (in memory only) and, when the model gives a name,
+logs `name_conf`: the lowest confidence among the name's words, matched
+to the last time each was heard (case and punctuation ignored); `none`
+when a name word was never heard as such (the model rewrote it). Numbers
+only, never the name. The runner prints it per call next to name right or
+wrong. The next full qwen run collects it at no extra cost.
+
+**Next, depending on the numbers.** If misheard names score clearly lower,
+code asks the caller to spell the name only when Deepgram was unsure
+(free, any name). If not, keyterms (paid, to be agreed) or leaving names
+to the read-back.

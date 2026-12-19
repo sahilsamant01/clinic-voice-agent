@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import logging
 import math
 import time
@@ -42,10 +43,11 @@ class FakeStt:
     """Stands in for DeepgramStream. Emits `script` once audio starts."""
 
     def __init__(self, script=(), connect_error=False, drop_after_first_frame=False,
-                 final_on_finalize=None):
+                 final_on_finalize=None, confidences=None):
         self.script = list(script)
         # text, None = never answer, or a list: one answer per Finalize, in order
         self.final_on_finalize = final_on_finalize
+        self.confidences = confidences or {}  # D-030: word -> confidence; others 0.99
         self.finalize_calls = 0
         self.connect_error = connect_error
         self.drop = drop_after_first_frame
@@ -75,8 +77,10 @@ class FakeStt:
             sent_s = len(self.frames) * 0.02
             # A tuple: several finals for one Finalize, as Deepgram can send.
             for piece in (text if isinstance(text, tuple) else (text,)):
-                self._queue.put_nowait(Transcript(piece, is_final=True,
-                                                  speech_final=False, start=0.0, duration=sent_s))
+                words = tuple((w, self.confidences.get(w, 0.99))
+                              for w in re.findall(r"[a-z']+", piece.lower()))
+                self._queue.put_nowait(Transcript(piece, is_final=True, speech_final=False,
+                                                  start=0.0, duration=sent_s, words=words))
 
     async def finish(self):
         self.finished = True
@@ -2051,3 +2055,36 @@ def test_a_call_back_drops_a_waiting_read_back(client, cal, stt, vad, llm):
     done = _turns(client, 2)
     assert "by" not in done[2]
     assert _bookings(cal, day) == before
+
+
+# --- D-030: name_conf is logged as a number, never the name ---
+
+@pytest.mark.settings(**B4)
+def test_name_conf_is_logged_when_the_name_arrives(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _reply("Thanks, which day?", "Sam Gooyan")}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Sam Gooyan.", "confidences": {"gooyan": 0.41}}
+    one_turn_call(client)
+    assert "turn 1 name_conf=0.41" in caplog.text
+    assert "Gooyan" not in caplog.text and "gooyan" not in caplog.text
+
+
+@pytest.mark.settings(**B4)
+def test_a_name_the_model_rewrote_logs_none(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _reply("Thanks, which day?", "Priya Shah")}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Priyasha. Thanks."}
+    one_turn_call(client)
+    assert "turn 1 name_conf=none" in caplog.text
+
+
+@pytest.mark.settings(**B4)
+def test_no_name_no_name_conf(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _reply("Which day?")}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "I'd like to book."}
+    one_turn_call(client)
+    assert "name_conf=" not in caplog.text   # the test's own name is in the recording path

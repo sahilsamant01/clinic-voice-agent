@@ -155,3 +155,15 @@ def pause_after(index: int, total: int, pause_s: float) -> float:
     per-minute token allowance refills between calls (D-022 addendum).
     No wait after the last call."""
     return pause_s if index < total - 1 else 0.0
+
+
+def name_line(expect: dict, state: dict) -> str:
+    """D-030: Deepgram's confidence in the name, next to whether the name
+    came out right, so the two can be compared across runs."""
+    conf = state.get("name_conf")
+    said = "not heard as said" if conf is None else f"{conf:.2f}"
+    if "name" not in expect or expect["name"] is None:
+        verdict = "not scored"
+    else:
+        verdict = "right" if _same_name(state.get("name"), expect["name"]) else "WRONG"
+    return f"{verdict}, Deepgram confidence {said}"

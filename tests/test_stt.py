@@ -155,3 +155,19 @@ async def test_lag_is_measured_from_when_the_covered_audio_was_sent():
 ])
 def test_parse_result_ignores_unusable_messages(message):
     assert parse_result(message) is None
+
+
+# --- D-030: word confidences are kept ---
+
+def test_parse_result_keeps_each_words_confidence():
+    msg = {"type": "Results", "is_final": True, "speech_final": False, "start": 0.0, "duration": 1.0,
+           "channel": {"alternatives": [{"transcript": "Sam Gooyan.", "words": [
+               {"word": "sam", "punctuated_word": "Sam", "confidence": 0.98},
+               {"word": "gooyan", "punctuated_word": "Gooyan.", "confidence": 0.41}]}]}}
+    assert parse_result(msg).words == (("sam", 0.98), ("gooyan", 0.41))
+
+
+def test_parse_result_without_words_has_none():
+    msg = {"type": "Results", "is_final": False, "speech_final": False, "start": 0.0, "duration": 1.0,
+           "channel": {"alternatives": [{"transcript": "hi"}]}}
+    assert parse_result(msg).words == ()

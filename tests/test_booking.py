@@ -186,3 +186,34 @@ def test_the_day_list_tags_weekend_days_closed():
 def test_the_prompt_says_to_name_the_day_with_a_time():
     from datetime import date
     assert "say its day" in system_prompt(date(2026, 12, 19))
+
+
+# --- D-030: how sure Deepgram was of a name ---
+
+from clinic_voice.booking import name_confidence  # noqa: E402
+
+HEARD = [("my", 0.99), ("name", 0.99), ("is", 0.99), ("alex", 0.97), ("taylor", 0.62)]
+
+
+def test_name_confidence_is_the_lowest_of_the_names_words():
+    assert name_confidence("Alex Taylor", HEARD) == 0.62
+
+
+def test_name_confidence_ignores_case_and_punctuation():
+    assert name_confidence("alex TAYLOR.", HEARD) == 0.62
+
+
+def test_name_confidence_uses_the_last_time_a_word_was_heard():
+    assert name_confidence("Alex", [("alex", 0.30), ("no", 0.99), ("alex", 0.95)]) == 0.95
+
+
+def test_a_name_word_never_heard_gives_none():
+    assert name_confidence("Priya Shah", [("priyasha", 0.55)]) is None
+
+
+def test_no_name_gives_none():
+    assert name_confidence(None, HEARD) is None and name_confidence("", HEARD) is None
+
+
+def test_heard_words_in_capitals_still_match():
+    assert name_confidence("alex", [("Alex,", 0.77)]) == 0.77

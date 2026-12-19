@@ -39,6 +39,9 @@ class Transcript:
     speech_final: bool
     start: float     # seconds into the audio stream where this text begins
     duration: float  # seconds of audio this text covers
+    # D-030: (word, confidence) per word, Deepgram's plain lower-case form.
+    # Kept in memory to measure names; never logged.
+    words: tuple[tuple[str, float], ...] = ()
 
 
 def parse_result(message: dict) -> Transcript | None:
@@ -53,6 +56,8 @@ def parse_result(message: dict) -> Transcript | None:
             speech_final=bool(message.get("speech_final", False)),
             start=float(message["start"]),
             duration=float(message["duration"]),
+            words=tuple((str(w["word"]), float(w["confidence"]))
+                        for w in alternative.get("words", ()) if "word" in w and "confidence" in w),
         )
     except (KeyError, IndexError, TypeError, ValueError):
         return None
