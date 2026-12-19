@@ -1087,6 +1087,18 @@ seconds to minutes); a second model as fallback (needs its own JSON and
 speed tests; a deployment decision); paid tier (deployment decision, costs
 money).
 
+**Addendum (2026-12-19): a pause between scripted calls.** The first full
+qwen run of B5 had 3 replies refused by the 8K-tokens-a-MINUTE limit, not
+the daily one. The server log's per-minute readings fell 6,801 -> ~1,000
+across four back-to-back calls: one call uses ~6K tokens in ~45 s (~1,100
+per request: prompt, clinic note, history; plus hidden early replies), and
+the runner waited ~1 s between calls. Fix: the runner pauses
+`pause_between_calls_s` (30 s, in calls.json) after every call but the
+last, giving back ~4K tokens; a full run takes ~3 minutes longer. No agent
+change. Not chosen: hidden early replies off during runs (latency would no
+longer match real calls); waiting until the allowance reads full (more
+code for little gain).
+
 ## D-023 Code fills in a day the model left blank (2026-12-17, booking B3)
 
 **Context.** With JSON replies (D-021) the model left `date` null too often

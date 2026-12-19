@@ -199,3 +199,16 @@ def test_the_main_model_is_named_plainly():
 def test_any_other_model_is_marked_practice():
     assert model_label({"GROQ_MODEL": "openai/gpt-oss-20b"}, "qwen/qwen3.8-27b") == \
         "openai/gpt-oss-20b (PRACTICE run: not for quoting, D-027)"
+
+
+# --- D-022 addendum: a pause between scripted calls ---
+
+from score import pause_after  # noqa: E402
+
+
+def test_every_call_but_the_last_is_followed_by_the_pause():
+    assert [pause_after(i, 3, 30) for i in range(3)] == [30, 30, 0.0]
+
+
+def test_a_single_call_has_no_pause():
+    assert pause_after(0, 1, 30) == 0.0

@@ -38,7 +38,7 @@ sys.path.insert(0, str(ROOT / "scripts/eval"))
 from make_audio import SCRIPT, audio_path  # noqa: E402
 from sim_page import SimPage  # noqa: E402
 from score import (  # noqa: E402
-    bookable, flagged, model_label, rate_limit_warning, said_ok, score_booking, score_call, summarise,
+    bookable, flagged, model_label, pause_after, rate_limit_warning, said_ok, score_booking, score_call, summarise,
     summarise_bookings,
 )
 from clinic_voice.config import Settings  # noqa: E402
@@ -218,7 +218,7 @@ async def main() -> None:
     calendar = Appointments(log_path.with_suffix(".bookings.db"))
     is_free = lambda d, t: calendar.check(datetime.combine(d, t, tzinfo=TZ), clinic_now()) is None
     try:
-        for spec in script["calls"]:
+        for i, spec in enumerate(script["calls"]):
             print(f"\n== {spec['name']} ({spec['voice']})")
             expect = spec.get("expect", {})
             excluded = bookable(expect, today, is_free)   # checked before the call books anything
@@ -255,6 +255,10 @@ async def main() -> None:
                     print(f"   booking: {verdict}  slot {state and state.get('booked_slot')}"
                           + (f"  call-back line heard: {row['said']}" if row["said"] is not None else ""))
             booking_rows.append(row)
+            # Groq's per-minute token allowance refills between calls (D-022 addendum).
+            if pause := pause_after(i, len(script["calls"]), script.get("pause_between_calls_s", 0)):
+                print(f"   (pausing {pause:g} s for Groq's per-minute limit)")
+                await asyncio.sleep(pause)
     finally:
         server.terminate()
         server.wait(timeout=10)

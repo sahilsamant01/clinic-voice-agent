@@ -148,3 +148,10 @@ def model_label(env: dict, main_model: str) -> str:
     practice run, marked so its numbers are never quoted by mistake."""
     model = env.get("GROQ_MODEL") or main_model
     return model if model == main_model else f"{model} (PRACTICE run: not for quoting, D-027)"
+
+
+def pause_after(index: int, total: int, pause_s: float) -> float:
+    """Seconds to wait after call `index` (0-based) of `total`: Groq's
+    per-minute token allowance refills between calls (D-022 addendum).
+    No wait after the last call."""
+    return pause_s if index < total - 1 else 0.0

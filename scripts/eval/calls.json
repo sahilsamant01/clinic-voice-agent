@@ -1,6 +1,7 @@
 {
   "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain.",
   "gap_ms": 1200,
+  "pause_between_calls_s": 30,
   "calls": [
     {"name": "book-simple", "voice": "Karen", "expect": {"name": "Alex Taylor", "day": "Thursday", "time": "10:00", "booked": true}, "turns": [
       {"say": "Hi, I'd like to book an appointment please."},

@@ -119,7 +119,9 @@ its first sentence while the rest is written (~50-100 ms at p50).
    First full qwen run done 2026-12-19 (numbers in D-026): completed 3/3,
    WRONG 0, call-back 2/2. Back-to-back calls hit Groq's 8K tokens/minute
    limit (3 refusals; two calls rerun a minute apart, clean).
-   NEXT: (a) a pause between calls in the runner (small plan); (b) look at
+   (a) DONE 2026-12-19: the runner pauses 30 s between calls (D-022
+   addendum; pause_between_calls_s in calls.json), not yet tried on a paid
+   run. NEXT: (b) look at
    "nine am today" offered on a Saturday, and move offering times after the
    call-back line; (c) a second qwen run on another day before quoting a
    completion rate.
