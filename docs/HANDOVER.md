@@ -127,7 +127,17 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    morning AND afternoon times (off-topic now hears "afternoon slots on
    Monday, Tuesday, and Wednesday"). D-030 built 2026-12-19: name_conf
    (Deepgram's lowest confidence among the name's words) logged and printed
-   per call; measurement only. NEXT: (c) a second qwen run on another day before quoting a
+   per call; measurement only.
+   2026-12-20: second full qwen run (logs/eval-qwen2.out) found two bugs,
+   both fixed: (1) D-028 addendum, a call-back line while a read-back waits
+   no longer stops booking; (2) D-025 addendum, a turn code doesn't check
+   (plain fallback, failed or empty reply) drops a waiting read-back; this
+   gap made one WRONG booking in a check run (logs/eval-d028b.out). Its
+   completion rate (2/4) is not to be quoted. name_conf did not separate
+   right from wrong names (Priyasha 0.94 wrong, Lee Chen 0.74 right).
+   Also open: D-029's "only each day's first free times" read as "only the
+   first few days"; short-answers' `say` words often go unheard.
+   NEXT: (c) a second qwen run on another day before quoting a
    completion rate. That run also collects name_conf: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

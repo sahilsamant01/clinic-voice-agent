@@ -1242,6 +1242,24 @@ said goodbye and hung up ("service busy", D-022). First audio p50 1280 ms.
 Committed on this call; the scripted run (no booking without a yes over
 6 calls, cancel gets the call-back line) is still to do.
 
+**Addendum (2026-12-20): a read-back counts for the next checked turn only.**
+A scripted qwen run made a WRONG booking. To code's read-back of 2 pm the
+caller said "No, make it two thirty"; Groq rejected the JSON, the plain
+fallback (no details, so code's read-back step never ran) gave the
+call-back line, and the read-back stayed waiting. The caller's "Yes" to
+the call-back line then met the model's readback "yes" and unchanged
+details, so code booked the 2 pm the caller had refused. The gap existed
+since D-025: earlier runs never had a fallback on that exact turn, so
+their "0 wrong bookings" was true for those runs but not a guarantee. Now
+any turn that ends without code seeing details (plain fallback, empty
+reply, or a failed reply, which takes a separate path) drops a waiting read-back (`readback dropped: no details`);
+code reads the details back again on a later checked turn. Cost: after a
+fallback a caller who meant yes hears the read-back again.
+Checked by tests that force a plain fallback and a failed reply at the
+read-back answer. A qwen rerun of fix-at-readback (logs/eval-d025b.out)
+booked 2:30 correctly, but had no fallback, so it does not exercise the
+gap itself.
+
 ## D-026 Booking completion on the scripted set (2026-12-18, booking B5)
 
 **Context.** B4 (D-025) books, but the scripted calls were written before
@@ -1359,6 +1377,17 @@ p95 of 16 turns 2710 ms. New slip seen: with no day known the note lists
 only the first free times of three days (mornings), so the model told the
 off-topic caller there were no afternoon times next week. Not booked; a
 note fix for later.
+
+**Addendum (2026-12-20): not while a read-back waits.** The second full
+qwen run broke fix-at-readback: to code's read-back the caller said "No,
+make it two thirty"; the model gave the new time AND the call-back line
+(it took "change" as moving an existing booking), `callback=1` was set,
+and nothing could be booked. Code checked for the call-back line before
+the waiting read-back. Now, while a read-back waits, "call you back" never
+sets the flag: the caller is answering OUR read-back. Changed details get
+code's new read-back (which replaces the model's line); unchanged details
+drop the read-back for this turn (nothing booked), with no call-wide flag.
+With no read-back waiting, D-028 is unchanged.
 
 ## D-029 With no day known, the note shows mornings and afternoons (2026-12-19)
 

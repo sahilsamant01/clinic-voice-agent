@@ -2088,3 +2088,111 @@ def test_no_name_no_name_conf(client, cal, stt, vad, llm, caplog):
     stt.kwargs = {"final_on_finalize": "I'd like to book."}
     one_turn_call(client)
     assert "name_conf=" not in caplog.text   # the test's own name is in the recording path
+
+
+# --- D-028 addendum: a call-back line while a read-back waits ---
+
+def _two_free_slots(cal):
+    """A free weekday hour and its half hour, two or more days ahead."""
+    from datetime import datetime, time as T, timedelta
+    from clinic_voice.appointments import TZ
+    from clinic_voice.booking import clinic_now
+    day = clinic_now().date() + timedelta(days=2)
+    while True:
+        if day.weekday() < 5:
+            for h in (10, 11, 14, 15):
+                a, b = T(h, 0), T(h, 30)
+                if all(cal.check(datetime.combine(day, t, tzinfo=TZ), clinic_now()) is None for t in (a, b)):
+                    return day, a, b
+        day += timedelta(days=1)
+
+
+@pytest.mark.settings(**B4)
+def test_a_change_at_read_back_gets_a_new_read_back_not_a_call_back(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at, at2 = _two_free_slots(cal)
+    before = _bookings(cal, day)
+    llm["kwargs"] = {"pieces_by_call": [
+        _reply("Thanks.", "Lee Chen", day, at),
+        _reply("I can't change bookings on this line yet and the clinic team will call you back.",
+               "Lee Chen", day, at2, readback="no"),
+        _reply("Great.", "Lee Chen", day, at2, readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Lee Chen, that day at that time.", "No, make it half past.", "Yes."]}
+    done = _turns(client, 3)
+    assert done[2]["text"] == readback_line("Lee Chen", day, at2) and done[2]["by"] == "code"
+    assert done[3]["text"] == booked_line(day, at2) and done[3]["by"] == "code"
+    assert _bookings(cal, day) == sorted(before + [(at2, "Lee Chen")])
+    assert "callback=1" not in caplog.text
+
+
+@pytest.mark.settings(**B4)
+def test_a_call_back_line_at_read_back_with_the_same_details_sets_no_call_wide_flag(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [
+        _reply("Sure.", "Priya Shah", day, at),
+        _reply("The clinic team will call you back about that.", "Priya Shah", day, at, readback="yes"),
+        _reply("Okay.", "Priya Shah", day, at, readback="yes")]}
+    before = _bookings(cal, day)
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Priya Shah, that day at that time.", "Yes, but I need to cancel another.",
+                                        "Yes."]}
+    done = _turns(client, 3)
+    assert "by" not in done[2]                       # the model's line; nothing booked this turn
+    assert "callback=1" not in caplog.text and "readback dropped: callback line" in caplog.text
+    assert "by" not in done[3] and _bookings(cal, day) == before   # the dropped read-back is not still waiting
+
+
+@pytest.mark.settings(**B4)
+def test_the_call_back_flag_is_logged_once(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces_by_call": [_reply("The clinic team will call you back."),
+                                        _reply("Yes, the clinic team will call you back.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["I want to cancel.", "Will they call?"]}
+    _turns(client, 2)
+    assert caplog.text.count("callback=1") == 1
+
+
+# --- D-025 addendum: a read-back counts for the next checked turn only ---
+
+@pytest.mark.settings(**B4)
+def test_a_turn_without_details_drops_the_waiting_read_back(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    before = _bookings(cal, day)
+    llm["kwargs"] = {
+        "errors_by_call": [None, LlmError("groq error mid-stream: json_validate_failed",
+                                          code="json_validate_failed")],
+        "plain_pieces": ("The clinic team will call you back.",),
+        "pieces_by_call": [_reply("Thanks.", "Lee Chen", day, at), (), (),
+                           _reply("Great.", "Lee Chen", day, at, readback="yes"),
+                           _reply("Great.", "Lee Chen", day, at, readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Lee Chen, that day at that time.", "No, make it half past.",
+                                        "Yes.", "Yes."]}
+    done = _turns(client, 4)
+    assert done[1]["text"] == readback_line("Lee Chen", day, at)
+    assert "by" not in done[2]                                       # the plain fallback's line
+    assert done[3]["text"] == readback_line("Lee Chen", day, at)     # asked again, not booked
+    assert done[4]["text"] == booked_line(day, at)                   # a yes to the NEW read-back books
+    assert _bookings(cal, day) == sorted(before + [(at, "Lee Chen")])  # once, at turn 4
+    assert "turn 2 readback dropped: no details" in caplog.text
+
+
+@pytest.mark.settings(**B4)
+def test_a_failed_reply_also_drops_the_waiting_read_back(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    before = _bookings(cal, day)
+    llm["kwargs"] = {"errors_by_call": [None, LlmError("groq timeout")],
+                     "pieces_by_call": [_reply("Thanks.", "Lee Chen", day, at),
+                                        _reply("Great.", "Lee Chen", day, at, readback="yes"),
+                                        _reply("Great.", "Lee Chen", day, at, readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Lee Chen, that day at that time.", "Hmm, no.", "Yes."]}
+    done = _turns(client, 3)                                         # turn 2 is a reply_error, not reply_done
+    assert done[3]["text"] == readback_line("Lee Chen", day, at)     # not booked from the old read-back
+    assert _bookings(cal, day) == before
+    assert "turn 2 readback dropped: no details" in caplog.text

@@ -728,6 +728,7 @@ class CallSession:
             if gate:
                 await gate.wait()  # a failed guess speaks only if adopted
             log.error("turn %d: reply failed: %s", number, e)
+            self._drop_unanswered_readback(number)
             if e.code == "rate_limited":
                 self.rate_limits += 1
                 self.rate_limits_in_row += 1
@@ -767,6 +768,7 @@ class CallSession:
             await self._say(number, reply)
         self.rate_limits_in_row = 0
         if not facts_taken:
+            self._drop_unanswered_readback(number)
             self._take_facts(number, facts, facts_status, caller_text)
         self._add_reply(number, reply)  # after: it records what code knows now
         usage = self.llm.last_usage or {}
@@ -793,8 +795,11 @@ class CallSession:
         if self.appointments is None:
             return None
         now_details = b.details()
-        if "call you back" in answer.lower() and not b.callback:
-            b.callback = True   # D-028: the caller wants an existing booking changed
+        said_callback = "call you back" in answer.lower()
+        # D-028: the caller wants an existing booking changed. Not while a
+        # read-back waits: then they are answering OUR read-back (addendum).
+        if said_callback and not b.callback and not b.pending:
+            b.callback = True
             log.info("turn %d callback=1", number)
         if b.booked:
             if now_details and now_details[1:] != b.booked[1:] and not self.told_one_per_call:
@@ -804,6 +809,11 @@ class CallSession:
         if b.callback:
             return None         # D-028: no read-back or booking after the call-back line
         if b.pending:
+            if said_callback and now_details == b.pending:
+                # Same details plus a call-back line: book nothing this turn.
+                b.declined, b.pending = b.pending, None
+                log.info("turn %d readback dropped: callback line", number)
+                return None
             if now_details == b.pending and facts.readback == "yes" and is_yes(caller_text):
                 return self._book(number)
             changed = now_details != b.pending
@@ -826,6 +836,14 @@ class CallSession:
             log.info("turn %d readback", number)
             return readback_line(*now_details)
         return None
+
+    def _drop_unanswered_readback(self, number: int) -> None:
+        """D-025 addendum: code never saw this turn's answer to its read-back
+        (plain fallback, failed or empty reply), so a later "yes" can't be to
+        it. The details are read back again on a later checked turn."""
+        if self.booking.pending:
+            self.booking.pending = None
+            log.info("turn %d readback dropped: no details", number)
 
     def _book(self, number: int) -> str:
         b = self.booking
