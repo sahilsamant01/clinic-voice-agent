@@ -135,8 +135,9 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    gap made one WRONG booking in a check run (logs/eval-d028b.out). Its
    completion rate (2/4) is not to be quoted. name_conf did not separate
    right from wrong names (Priyasha 0.94 wrong, Lee Chen 0.74 right).
-   Also open: D-029's "only each day's first free times" read as "only the
-   first few days"; short-answers' `say` words often go unheard.
+   D-029 wording fixed (addendum): "earliest free times. Later times and
+   other days are free too." Still open: short-answers' `say` words often
+   go unheard.
    NEXT: (c) a second qwen run on another day before quoting a
    completion rate. That run also collects name_conf: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).

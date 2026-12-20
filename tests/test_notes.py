@@ -250,9 +250,11 @@ def test_a_full_day_is_skipped_and_three_open_days_still_shown(cal):
 
 def test_the_note_says_the_list_is_not_complete(cal):
     n = note(BookingState(), cal)
-    assert ("These are only each day's first free times. Never say a day has no free times "
-            "unless the note says so.") in n
+    assert ("These are the earliest free times. Later times and other days are free too. "
+            "Never say a day or time is unavailable unless the note says so.") in n
+    line = next(l for l in n.splitlines() if "earliest free times" in l)
+    assert "only" not in line   # read as "I can only offer the first few days" (D-029 addendum)
 
 
 def test_the_not_complete_line_is_only_there_with_no_day(cal):
-    assert "only each day's first" not in note(BookingState(date=FRI), cal)
+    assert "earliest free times" not in note(BookingState(date=FRI), cal)

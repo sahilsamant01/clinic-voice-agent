@@ -1419,6 +1419,13 @@ Tuesday, and Wednesday. Which of those days works best for you?" (before:
 rate-limit refusals, one JSON fallback; first audio p50 1112 ms; requests
 1.1K to 1.4K input tokens. One call only.
 
+**Addendum (2026-12-20): wording.** In the second full qwen run the line
+"These are only each day's first free times" was read as "I can only offer
+the first few days, which are Monday, Tuesday and Wednesday" (bookings go
+14 days ahead). Now: "These are the earliest free times. Later times and
+other days are free too. Never say a day or time is unavailable unless the
+note says so." No "only"; ~7 more tokens.
+
 ## D-030 Measure how sure Deepgram is about names (2026-12-19)
 
 **Context.** Scripted runs mishear names ("Sam Nguyen" as "Sam Gooyan",

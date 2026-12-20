@@ -113,8 +113,8 @@ def _calendar_lines(day, when, days, appointments, now) -> list[str]:
             if len(found) == NEXT_DAYS:
                 break
         return [f"- Next free times: {'; '.join(found)}.",
-                "- These are only each day's first free times. Never say a day has no free times "
-                "unless the note says so."] if found else []
+                "- These are the earliest free times. Later times and other days are free too. "
+                "Never say a day or time is unavailable unless the note says so."] if found else []
     if day.weekday() >= 5:
         return [f"- The clinic is closed on {day:%A}s; open Monday to Friday, 9 am to 5 pm."]
     out = []
