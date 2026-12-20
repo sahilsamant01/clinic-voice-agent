@@ -39,7 +39,7 @@
       {"say": "Hold on, let me check my diary.", "interrupt_after_ms": 900},
       {"say": "Wednesday works. Thanks."}
     ]},
-    {"name": "short-answers", "voice": "Albert", "expect": {"name": "Chris", "day": "tomorrow", "time": "09:00", "booked": true}, "turns": [
+    {"name": "short-answers", "voice": "Samantha", "expect": {"name": "Chris", "day": "tomorrow", "time": "09:00", "booked": true}, "turns": [
       {"say": "Booking."},
       {"say": "Tomorrow."},
       {"say": "Nine."},

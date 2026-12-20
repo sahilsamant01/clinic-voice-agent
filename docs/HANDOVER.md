@@ -136,8 +136,9 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    completion rate (2/4) is not to be quoted. name_conf did not separate
    right from wrong names (Priyasha 0.94 wrong, Lee Chen 0.74 right).
    D-029 wording fixed (addendum): "earliest free times. Later times and
-   other days are free too." Still open: short-answers' `say` words often
-   go unheard.
+   other days are free too." short-answers now uses the natural voice
+   Samantha instead of robotic "Albert" (D-026 addendum; Deepgram check
+   3/5 -> 5/5); not yet tried in a streaming run.
    NEXT: (c) a second qwen run on another day before quoting a
    completion rate. That run also collects name_conf: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).

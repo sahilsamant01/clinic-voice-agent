@@ -1312,6 +1312,14 @@ move offered Friday times after the call-back line. Neither booked; both
 are prompt or note issues to look at. One run only: a second on another
 day before quoting a completion rate.
 
+**Addendum (2026-12-20): short-answers uses a natural voice.** The call
+used macOS "Albert", a robotic novelty voice; its one-word lines went
+unheard or misheard in runs ("Booking." as nothing or "42.", "Nine" as
+"No"). A Deepgram pre-recorded check of the five lines (Nova-3, smart
+format, under 0.1 cent): Albert 3/5 ("Oh, dude.", "Alright." for
+"Booking.", "Nine."); Samantha 5/5. The call now uses Samantha with the
+same words. Its results before this change are not comparable.
+
 ## D-027 A free practice model for scripted runs (2026-12-18)
 
 **Context.** Groq's free tier allows 100 requests a day PER MODEL (Groq
