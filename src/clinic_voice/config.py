@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     # Set as JSON in .env, e.g. ALLOWED_ORIGINS='["http://localhost:8001"]'
     allowed_origins: list[str] = ["http://localhost:8000", "http://127.0.0.1:8000"]
     # Speech-to-text (D-006). URL is a setting so tests can point at a fake.
-    deepgram_url: str = "wss://api.deepgram.com/v1/listen"
+    deepgram_url: str = "wss://api.au.deepgram.com/v1/listen"   # Australian endpoint (D-031)
     deepgram_model: str = "nova-3"
     # Voice activity detection and turn ending (D-007).
     vad_model_path: Path = Path("models/silero_vad.onnx")
@@ -76,7 +76,7 @@ class Settings(BaseSettings):
     llm_timeout_s: float = Field(default=3.0, gt=0)
     llm_history_turns: int = Field(default=10, gt=0)
     # Spoken replies (D-010). Australian voices: aura-2-theia-en, aura-2-hyperion-en.
-    tts_url: str = "wss://api.deepgram.com/v1/speak"
+    tts_url: str = "wss://api.au.deepgram.com/v1/speak"   # Australian endpoint (D-031)
     tts_model: str = "aura-2-theia-en"
     # Cap Aura's long silences (D-018). tts_max_pause_ms=0 turns this off.
     tts_max_pause_ms: int = Field(default=250, ge=0)

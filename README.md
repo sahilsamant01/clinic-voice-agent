@@ -50,14 +50,14 @@ From scripted calls: macOS voices played into the real pipeline in real time
 
 | What | Result |
 |---|---|
-| Turn latency, end of speech to first audio | p50 ~1.07 s, **p95 ~1.28-1.33 s (target 1.2 s: not met yet)** |
+| Turn latency, end of speech to first audio | p50 ~1.0-1.07 s, **p95 ~1.28-1.37 s (target 1.2 s: not met yet)** |
 | Barge-in, agent backs off | p95 ~260 ms (target 300 ms: met) |
 | Wrong bookings | 0 in the latest checks; one found and fixed (see below) |
 
 **Honest caveats.** The scripted set is 7 calls, so these are small
 samples. A booking completion rate is not quoted yet: it needs two clean
-full runs on different days after the latest fixes. The p95 tail is mostly
-Deepgram finals arriving late. One scripted run made a wrong booking: a
+full runs on different days after the latest fixes. The p95 tail is now
+mostly the model's slow turns and Deepgram finals arriving late. One scripted run made a wrong booking: a
 JSON failure at the caller's "No, make it two thirty" left the old
 read-back open. It is fixed and covered by tests (D-025 addendum in
 [DECISIONS.md](docs/DECISIONS.md)).
@@ -89,7 +89,9 @@ what anyone said.
 ## Stack
 
 FastAPI and asyncio, Silero VAD (ONNX, bundled in `models/`), Deepgram
-Nova-3 (speech-to-text) and Aura-2 (text-to-speech), Groq
+Nova-3 (speech-to-text) and Aura-2 (text-to-speech) on Deepgram's
+Australian endpoint (D-031: ~60 ms faster to first audio, and call audio
+stays in Australia), Groq
 `qwen/qwen3.8-27b` with enforced-JSON replies, SQLite for the calendar.
 
 The clinic is open Monday to Friday, 9 am to 5 pm (Sydney time), in

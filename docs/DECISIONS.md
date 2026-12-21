@@ -1473,3 +1473,50 @@ wrong. The next full qwen run collects it at no extra cost.
 code asks the caller to spell the name only when Deepgram was unsure
 (free, any name). If not, keyterms (paid, to be agreed) or leaving names
 to the read-back.
+
+## D-031 Deepgram's Australian endpoint (2026-12-21)
+
+**Context.** Turn latency p95 is ~1.3-1.4 s vs the 1.2 s target. In the
+2026-12-21 run the voice alone took p50 324 ms from reply ready to first
+audio byte, over a socket already open (D-010): mostly distance.
+Round trip from the dev Mac: api.deepgram.com (US) ~240 ms,
+api.au.deepgram.com (AWS Sydney) ~160 ms, Groq ~15 ms. Deepgram's
+Australia endpoint is GA since 2026-06-17: same API, keys, models and
+price; audio, transcripts and speech stored and processed in Australia.
+
+**Decision.** Default both Deepgram addresses (`deepgram_url`, `tts_url`)
+to `api.au.deepgram.com`. Still settings, so the US endpoint stays one
+env var away.
+
+**Why it also matters beyond speed.** A clinic's calls carry health
+information; Australian Privacy Principle 8 keeps an organisation
+accountable for personal information it sends overseas. Groq (the
+model) still runs outside Australia: the transcript text goes there.
+
+**Measured before deciding.**
+- Probe, 5 alternating "Hi." per endpoint on open sockets (< 0.1 cent):
+  first audio byte US 330-349 ms (median 338), AU 258-261 (median 261).
+  Connect US 998 ms, AU 565. Nova-3 streaming opens on AU
+  (general-nova-3).
+- Full scripted run on AU (logs/eval-au1.out) vs the US run the same
+  morning (logs/eval-qwen3.out):
+
+      ms after speech_end      US p50 / p95     AU p50 / p95
+      voice (reply -> audio)    324 / 344        265 / 313   (max 1396 -> 318)
+      turn latency             1053 / 1369      1002 / 1364
+
+  The voice gained ~60 ms at p50 as probed; p95 did not move because this
+  run's slow turns were Groq's (model p95 997 -> 1114 ms): the next lever.
+
+**Seen in the AU run, not caused by it.** Bookings completed 2/4, WRONG 0.
+change-mind: the model never filled the time after "maybe two thirty"
+(it offered 2:30 or 3 pm instead), so no read-back; then Deepgram
+returned nothing for "Yes, that's right." (one late final, stt_final max
+1505 ms). fix-at-readback: run on a Monday, "Monday" got "Which Monday?"
+four times and no day was ever set; the same call booked Monday 28 that
+morning. Both are model behaviour for later steps: a weekday said on that
+same weekday, and a time the caller picked from offered times.
+
+**Limits.** One run each way on one day, from one Mac whose network is
+~160 ms even from AWS Sydney; a server hosted in Sydney would gain more
+(~230 ms less per round trip). Not quotable as a booking-rate run.

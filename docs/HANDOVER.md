@@ -139,8 +139,16 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    other days are free too." short-answers now uses the natural voice
    Samantha instead of robotic "Albert" (D-026 addendum; Deepgram check
    3/5 -> 5/5); not yet tried in a streaming run.
-   NEXT: (c) a second qwen run on another day before quoting a
-   completion rate. That run also collects name_conf: compare it with
+   2026-12-21: README written; repo pushed to github.com/sahilsamant01/
+   clinic-voice-agent. Clean full qwen run (logs/eval-qwen3.out): booked
+   4/4, WRONG 0, call-back 2/2, 0 refusals; name 3/4 ("Li Chen" for Lee
+   Chen); p50 1053 / p95 1369 ms. D-031: Deepgram's Australian endpoint is
+   the default (voice p50 324 -> 265 ms; run logs/eval-au1.out booked 2/4,
+   0 wrong: see D-031 for the two model misses: a time picked from
+   offered times not recorded, and "Monday" said on a Monday).
+   NEXT: (c) a second clean qwen run on another day (not a Monday, or
+   the date-sensitive calls change) before quoting a completion rate.
+   Then latency: the model's slow turns (Groq p95 ~1.0-1.1 s). That run also collects name_conf: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).
 
