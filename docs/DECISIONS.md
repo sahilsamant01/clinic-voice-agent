@@ -1320,6 +1320,22 @@ format, under 0.1 cent): Albert 3/5 ("Oh, dude.", "Alright." for
 "Booking.", "Nine."); Samantha 5/5. The call now uses Samantha with the
 same words. Its results before this change are not comparable.
 
+**Clean full qwen run (2026-12-21, logs/eval-qwen3.out), after D-028 to
+D-030 and the D-025 addendum.** All 7 calls in one run, 30 s apart: 0 Groq
+refusals, no reruns. Bookings: completed 4/4 (book-simple, change-mind,
+short-answers, fix-at-readback), WRONG 0, call-back line 2/2, 0 model
+"booked" lines, turns to a booking [6, 5, 5, 5]. Name right 3/4:
+fix-at-readback booked "Li Chen" for "Lee Chen" (same sound; the caller
+fixed only the time at the read-back, so the spelling stood). Booking
+details: name 4/7, day 7/7, time 5/6. First audio p50 1053 ms, p95 1369 ms
+(FAIL vs 1.2 s; max 2310 ms, a TTS first-byte spike); barge-in duck p95
+262 ms (PASS). Seen in off-topic: "What's the weather" was heard as
+"Whatsoever like today" and got a booking question; "Any day after three"
+got the same question again instead of times; "Wednesday works. Thanks."
+split into two turns, the second cutting off the first reply (the runner
+flags this, not a booking problem). Not booked, as expected. First of the
+two clean runs needed before quoting a completion rate.
+
 ## D-027 A free practice model for scripted runs (2026-12-18)
 
 **Context.** Groq's free tier allows 100 requests a day PER MODEL (Groq
