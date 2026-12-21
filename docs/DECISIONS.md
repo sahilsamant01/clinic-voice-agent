@@ -1520,3 +1520,37 @@ same weekday, and a time the caller picked from offered times.
 **Limits.** One run each way on one day, from one Mac whose network is
 ~160 ms even from AWS Sydney; a server hosted in Sydney would gain more
 (~230 ms less per round trip). Not quotable as a booking-rate run.
+
+## D-032 Today's weekday said today (2026-12-21)
+
+**Context.** D-023 leaves "Monday" said on a Monday to the model: today or
+next week? In the 2026-12-21 Australian run (D-031) the model asked
+"Which Monday would you like to book for?" four times and never offered
+the two answers; no day was set and fix-at-readback did not book. The
+same call booked Monday 28 that morning: the model is not consistent here.
+
+**Decision.** Code handles this one case (exactly one day word, it is
+today's weekday, no negation in its clause: D-023's own tests).
+- Today still has free times: the note names both choices, written by
+  code from dates: "- The caller named today's weekday. Ask whether they
+  mean today, Monday 21 December, or Monday 28 December." The note still
+  holds no caller words; the day is still asked for.
+- Today has no free times left (closed, past 5 pm, or full): the weekday
+  can only mean next week, so code fills that date, as D-023 fills other
+  days. The model's own date still wins.
+- Only for the turn that said it, like D-023.
+
+**Rejected.** Always picking next week (a caller at 8 am may mean today);
+always picking today (wrong once today is full); a prompt rule alone
+(the model already had the facts and still asked vaguely).
+
+**Limits.** A scripted caller can't answer "today or the 28th?": on a
+day whose weekday a script names, that call still falls out of step.
+Scripted runs avoid those days (change-mind says Tuesday, fix-at-readback
+Monday). Checked by tests; a live or scripted check on such a day later.
+
+**Checked (2026-12-21).** 14 new tests (day rule, note, two whole calls
+with the clock set to a Thursday at 8 am and 5:30 pm); a breakage check
+of 8 deliberate faults (ignoring a full today, filling today instead of
+next week, the note line dropped or a day off, the session or note always
+treating today as open): all 8 caught. 470 tests pass.

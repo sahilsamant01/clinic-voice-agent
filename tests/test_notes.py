@@ -258,3 +258,28 @@ def test_the_note_says_the_list_is_not_complete(cal):
 
 def test_the_not_complete_line_is_only_there_with_no_day(cal):
     assert "earliest free times" not in note(BookingState(date=FRI), cal)
+
+
+# --- D-032: today's weekday said today ---
+
+CHOICE = "Ask whether they mean today, Thursday 17 December, or Thursday 24 December."
+
+
+def test_todays_weekday_with_free_times_today_gets_both_choices(cal):
+    n = note(BookingState(), cal, "Can I book for Thursday?")
+    assert CHOICE in n
+    assert "- Ask next for: the day." in n
+    assert "Can I book" not in n                      # never the caller's words
+
+
+def test_todays_weekday_with_no_free_times_left_means_next_week(cal):
+    after_close = datetime(2026, 12, 17, 17, 30, tzinfo=TZ)
+    n = clinic_note(BookingState(), "Thursday please.", THU, DAYS, cal, after_close)
+    assert "Known: day Thursday 24 December" in n
+    assert "Ask whether" not in n
+
+
+def test_no_choice_line_for_another_day_or_a_known_day(cal):
+    assert "Ask whether" not in note(BookingState(), cal, "Friday please.")
+    assert "Ask whether" not in note(BookingState(), cal, "")
+    assert "Ask whether" not in note(BookingState(date=FRI), cal, "Thursday")

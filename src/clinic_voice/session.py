@@ -868,7 +868,9 @@ class CallSession:
         if facts.date is None:
             # D-023: the model left the day blank; take it from the caller's
             # own words when they are clear. Never overrides the model.
-            day = day_from_words(caller_text, clinic_now().date(), self.days)
+            now = clinic_now()
+            today_free = self.appointments is None or bool(self.appointments.free_slots(now.date(), now))
+            day = day_from_words(caller_text, now.date(), self.days, today_free)  # D-032
             if day:
                 facts, date_by = replaced(facts, date=day), "code"
                 self.code_dates += 1

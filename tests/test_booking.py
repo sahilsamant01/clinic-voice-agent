@@ -217,3 +217,33 @@ def test_no_name_gives_none():
 
 def test_heard_words_in_capitals_still_match():
     assert name_confidence("alex", [("Alex,", 0.77)]) == 0.77
+
+
+# --- D-032: today's weekday said today ---
+
+from clinic_voice.booking import today_named  # noqa: E402
+
+
+@pytest.mark.parametrize("text, want", [
+    ("Thursday", True),
+    ("Can I book for Thursday please?", True),
+    ("Friday", False),
+    ("Tomorrow.", False),
+    ("Thursday or Friday", False),        # two days: not clear
+    ("I can't do Thursday", False),       # negation
+    ("", False),
+])
+def test_today_named(text, want):
+    assert today_named(text, THU) is want
+
+
+def test_todays_weekday_means_next_week_once_today_has_no_free_times():
+    assert day_from_words("Thursday", THU, DAYS14, today_free=False) == date(2026, 12, 24)
+    assert day_from_words("Thursday", THU, DAYS14, today_free=True) is None
+    assert day_from_words("Thursday", THU, DAYS14) is None          # default: today may be meant
+
+
+def test_a_full_today_changes_nothing_else():
+    assert day_from_words("Friday", THU, DAYS14, today_free=False) == date(2026, 12, 18)
+    assert day_from_words("I can't do Thursday", THU, DAYS14, today_free=False) is None
+    assert day_from_words("Thursday", THU, {THU}, today_free=False) is None   # next week not offered

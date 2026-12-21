@@ -2196,3 +2196,38 @@ def test_a_failed_reply_also_drops_the_waiting_read_back(client, cal, stt, vad, 
     assert done[3]["text"] == readback_line("Lee Chen", day, at)     # not booked from the old read-back
     assert _bookings(cal, day) == before
     assert "turn 2 readback dropped: no details" in caplog.text
+
+
+# --- D-032: today's weekday said today ---
+
+def _thursday_at(monkeypatch, hour, minute=0):
+    from datetime import datetime
+    from clinic_voice.appointments import TZ
+    monkeypatch.setattr("clinic_voice.session.clinic_now",
+                        lambda: datetime(2026, 12, 17, hour, minute, tzinfo=TZ))
+
+
+@pytest.mark.settings(clinic_note=True, speculative_start=False)
+def test_todays_weekday_after_closing_is_filled_as_next_week(client, stt, vad, llm, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    _thursday_at(monkeypatch, 17, 30)
+    llm["kwargs"] = {"pieces": _blank_date_reply()}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Thursday please."}
+    one_turn_call(client)
+    assert "turn 1 facts ok; date_by=code; known name=False date=True" in caplog.text
+    [request] = llm["made"][0].calls
+    assert "Known: day Thursday 24 December" in request[-1]["content"]
+
+
+@pytest.mark.settings(clinic_note=True, speculative_start=False)
+def test_todays_weekday_while_today_is_open_asks_which(client, stt, vad, llm, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    _thursday_at(monkeypatch, 8)
+    llm["kwargs"] = {"pieces": _blank_date_reply()}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Thursday please."}
+    one_turn_call(client)
+    assert "turn 1 facts ok; date_by=none; known name=False date=False" in caplog.text
+    [request] = llm["made"][0].calls
+    assert "Ask whether they mean today, Thursday 17 December, or Thursday 24 December." in request[-1]["content"]

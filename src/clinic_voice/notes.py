@@ -5,10 +5,10 @@ needed, and the day's free start times from the calendar, as ranges. It never co
 the name shows only as "given" (THREAT T-002), and a day is written by code
 from a date. A time is called free or taken only after code checked it.
 """
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 from clinic_voice.appointments import SLOT, Appointments, TZ
-from clinic_voice.booking import BookingState, day_from_words, sayable_name
+from clinic_voice.booking import BookingState, day_from_words, sayable_name, today_named
 
 NEXT_DAYS = 3        # with no day known: this many open days, first free run of morning and afternoon
 LIST_UP_TO = 4       # a run this short is said time by time ("every half hour" hid 10 am)
@@ -74,7 +74,8 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
                            "- Ask next for: nothing; the clinic system handles the answer."])
     # The model's details arrive with its reply, so a day the caller names
     # in this turn is used now rather than a turn late.
-    day = day_from_words(caller_text, today, days) or state.date
+    today_free = appointments is None or bool(appointments.free_slots(today, now))
+    day = day_from_words(caller_text, today, days, today_free) or state.date
     when = state.time
     known = [f"day {spoken_day(day)}"] if day else []
     if when:
@@ -89,6 +90,10 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
     ]
     if day is None and today.weekday() >= 5:
         lines.append(f"- The clinic is closed today ({today:%A}).")  # D-028
+    if day is None and today_named(caller_text, today):
+        # D-032: code writes both choices; the model asked "Which Monday?" vaguely.
+        lines.append(f"- The caller named today's weekday. Ask whether they mean today, "
+                     f"{spoken_day(today)}, or {spoken_day(today + timedelta(days=7))}.")
     if appointments is not None:
         lines += _calendar_lines(day, when, days, appointments, now)
     # Code picks the one question (day, then time, then name): left to the

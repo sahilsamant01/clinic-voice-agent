@@ -32,27 +32,39 @@ _NO = re.compile(r"\b(not|no|nope|never|wrong)\b|n't\b")
 MAX_NAME_WORDS = 4
 
 
-def day_from_words(text: str, today: date, days: set[date]) -> date | None:
-    """The day the caller named in their own words, only when it is clear
-    (D-023): exactly one day word, no negation in its own clause, in the
-    offered list, and not today's weekday said today. Anything else: None
-    (left to the model). A negation in another clause is a correction
-    ("Wait. No. I mean, Friday."), not about the day."""
+def _clear_day_word(text: str) -> str | None:
+    """The one day word the caller said, when it is clear (D-023): exactly
+    one, with no negation in its own clause. A negation in another clause is
+    a correction ("Wait. No. I mean, Friday."), not about the day."""
     t = text.lower().replace("\u2019", "'")
     found = _DAY_WORD.findall(t)
     if len(found) != 1:
         return None
-    word = found[0]
     clause = next(c for c in _CLAUSE_END.split(t) if _DAY_WORD.search(c))
-    if _NEGATION.search(clause):
+    return None if _NEGATION.search(clause) else found[0]
+
+
+def today_named(text: str, today: date) -> bool:
+    """The caller clearly named today's weekday: today or next week? (D-032)"""
+    word = _clear_day_word(text)
+    return word is not None and word != "tomorrow" and _WEEKDAYS[word] == today.weekday()
+
+
+def day_from_words(text: str, today: date, days: set[date], today_free: bool = True) -> date | None:
+    """The day the caller named in their own words, only when it is clear
+    (D-023): one clear day word, in the offered list. Today's weekday said
+    today means next week only when today has no free times left (D-032);
+    otherwise it is left open. Anything else: None (left to the model)."""
+    word = _clear_day_word(text)
+    if word is None:
         return None
     if word == "tomorrow":
         d = today + timedelta(days=1)
     else:
         ahead = (_WEEKDAYS[word] - today.weekday()) % 7
-        if ahead == 0:
-            return None  # "Thursday" on a Thursday: today or next week?
-        d = today + timedelta(days=ahead)
+        if ahead == 0 and today_free:
+            return None  # "Thursday" on a Thursday: today or next week? (D-032 note)
+        d = today + timedelta(days=ahead or 7)
     return d if d in days else None
 
 
