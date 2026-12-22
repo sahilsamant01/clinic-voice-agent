@@ -155,7 +155,8 @@ class FakeLlm:
     model = "fake-model"
 
     def __init__(self, pieces=("Sure, ", "what time?"), error=None, delay_s=0.0, empty_first=0,
-                 json_reject_first=0, errors_by_call=(), plain_pieces=None, pieces_by_call=()):
+                 json_reject_first=0, errors_by_call=(), plain_pieces=None, pieces_by_call=(),
+                 usage=None):
         self.pieces = list(pieces)
         self.pieces_by_call = list(pieces_by_call)  # request i answers pieces_by_call[i] when given
         self.empty_first = empty_first  # this many requests answer with nothing
@@ -167,8 +168,9 @@ class FakeLlm:
         self.delay_s = delay_s
         self.calls: list[list[dict]] = []   # the messages of each request
         self.cancelled = 0
-        self.last_usage = {"prompt_tokens": 50, "completion_tokens": 4}
+        self.last_usage = usage or {"prompt_tokens": 50, "completion_tokens": 4}
         self.remaining_tokens = "7900"
+        self.last_wait_s = 0.4
 
     async def stream(self, messages, plain=False):
         self.calls.append(messages)
@@ -1412,6 +1414,37 @@ def test_eval_state_holds_the_final_checklist(client, stt, vad, llm, tts, tmp_pa
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
     assert row["name"] == "Priya Shah" and row["date"] == day.isoformat() and row["time"] == "08:00"
     assert row["check"] == "outside_hours" and row["facts"] == {"ok": 1, "missing": 0, "invalid": 0}
+
+
+GROQ_USAGE = {"prompt_tokens": 50, "completion_tokens": 4, "queue_time": 0.25,
+              "prompt_time": 0.01, "completion_time": 0.09, "total_time": 0.1}
+
+
+@pytest.mark.settings(eval_state_path="EVAL_TMP")
+def test_groq_times_are_logged_per_reply_and_kept_for_the_eval(client, stt, vad, llm, tts, tmp_path, caplog):
+    # D-033: Groq's own times and our wait (fake: 0.4 s), numbers only.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _facts_reply(_a_weekday_soon()), "usage": GROQ_USAGE}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    one_turn_call(client)
+    assert "groq_ms queue=250 prompt=10 completion=90 total=100 wait=400 net=50" in caplog.text
+    assert "groq={'n': 1, 'queue_p50': 250, 'queue_max': 250" in caplog.text
+    reply_line = next(l for l in caplog.text.splitlines() if "groq_ms" in l)
+    assert "Priya" not in reply_line and "Book" not in reply_line  # no words
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["groq_times"] == [{"queue": 250, "prompt": 10, "completion": 90, "total": 100,
+                                  "wait": 400, "net": 50}]
+
+
+def test_groq_times_missing_from_usage_log_none(client, stt, vad, llm, tts, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _facts_reply(_a_weekday_soon())}  # tokens only, no times
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    one_turn_call(client)
+    assert "groq_ms queue=none prompt=none completion=none total=none wait=400 net=none" in caplog.text
+    assert "groq={'n': 1, 'wait_p50': 400, 'wait_max': 400}" in caplog.text
 
 
 def test_broken_json_reply_is_asked_again(client, stt, vad, llm, tts, caplog):

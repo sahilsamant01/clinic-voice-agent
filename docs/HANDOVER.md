@@ -153,7 +153,13 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    to the model; date_by=model). Morning branch not yet checked live.
    NEXT: (c) a second clean qwen run on Wednesday 23 December or later
    (not a Monday or Tuesday: the date-sensitive calls change) before quoting a completion rate.
-   Then latency: the model's slow turns (Groq p95 ~1.0-1.1 s). That run also collects name_conf: compare it with
+   2026-12-22: latency analysis of both clean runs: every turn over 1.2 s
+   (14 of 73) was slow because of the model; pause wait and Deepgram steady.
+   D-033 logs where the model's time goes (Groq queue, writing, our wait,
+   network; numbers only) and the eval report names the part that grows on
+   the slowest replies. 484 tests pass.
+   Then latency: read D-033's split from that run and pick one fix (queue:
+   time limit + retry or another free model; writing: shorter reply). That run also collects name_conf: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).
 

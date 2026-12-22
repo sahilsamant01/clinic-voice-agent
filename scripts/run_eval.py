@@ -39,7 +39,7 @@ from make_audio import SCRIPT, audio_path  # noqa: E402
 from sim_page import SimPage  # noqa: E402
 from score import (  # noqa: E402
     bookable, flagged, model_label, name_line, pause_after, rate_limit_warning, said_ok, score_booking, score_call, summarise,
-    summarise_bookings,
+    summarise_bookings, groq_report,
 )
 from clinic_voice.config import Settings  # noqa: E402
 
@@ -212,6 +212,7 @@ async def main() -> None:
     print(f"model: {model}")
     scores = []
     booking_rows = []   # D-026
+    groq_rows = []      # D-033: every reply's times, ms only
     promises = 0
     # The run's own calendar, as the server seeded it: demo bookings move
     # with the date, so a scripted slot may already be held (D-026).
@@ -238,6 +239,7 @@ async def main() -> None:
             rows = state_path.read_text().splitlines() if state_path.exists() else []
             state = json.loads(rows[-1]) if len(rows) == len(scores) + 1 else None  # this call's row
             score = score_call(spec.get("expect", {}), state, today)
+            groq_rows += (state or {}).get("groq_times") or []
             scores.append(score)
             got = {k: state.get(k) for k in ("name", "date", "time", "check")} if state else None
             print(f"   details: expected {expect}  got {got}  facts {state and state['facts']}  "
@@ -270,6 +272,7 @@ async def main() -> None:
     print(f"model: {model}")
     print(f"\nlatency log: {log_path.relative_to(ROOT)}")
     print(report(load(log_path)))
+    print(groq_report(groq_rows))
     print("(simulated page: a real browser adds ~20 ms before sound; numbers are best case)")
     if warning := rate_limit_warning(log_path.with_suffix(".server.log").read_text()):
         print(f"\n{warning}")

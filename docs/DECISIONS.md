@@ -1563,3 +1563,42 @@ no "which Monday?" loop. The log shows date_by=model and code_dates=0:
 the clinic note (same rule) gave the model the 28th and the model wrote
 it in its reply, so the session's fallback had nothing to fill. The
 "today still open" branch (a morning call) is not yet checked live.
+
+## D-033 Log where the model's time goes (2026-12-22)
+
+**Problem.** In both clean runs every turn over 1.2 s was slow because of
+the model (14 of 73 turns; model reply p95 ~985 ms after speech end, vs
+~710 ms at p50). The pause wait (~520 ms) and Deepgram (voice first byte
+~270-320 ms) did not change between fast and slow turns. Prompt (~1,000-
+1,250 tokens) and reply (~55-60 tokens) sizes barely change either, so the
+variation is probably inside Groq, but the log could not tell Groq's queue
+from its writing time or the network.
+
+**Decision.** Log, per reply, the times Groq reports (queue, prompt,
+completion, total) and our own wait from request sent to first text.
+Groq's total_time leaves out the queue (checked with one request: total =
+prompt + completion), so network = wait - queue - total. Numbers only,
+never words. Add p50/max to the call summary and p50/p95 to the eval
+report.
+
+**Why now.** It changes nothing the caller hears, so Wednesday's clean run
+stays comparable with the first and collects the split for free.
+
+**Rejected.** Fixing first (we'd be guessing at the cause). Sending two
+requests and keeping the faster (doubles use of the 100-a-day free
+limit). A probe script outside the app (it wouldn't see the real prompts
+and timing of a call).
+
+**Next.** After Wednesday's run: if the queue dominates, try a time limit
+with one retry, or compare another free model. If writing time dominates,
+shorten the reply (e.g. drop fields code already fills).
+
+**Checked (2026-12-22).** 14 new tests (Groq's times in ms and the
+network sum, missing or odd figures as none, the call summary, a whole
+call's log line and eval state, the wait reset per request, the eval
+report naming the part that grows). A breakage check of 9 deliberate
+faults (network forgetting the queue, ms off by 10x, true/false taken as a
+time, the wait kept from an earlier request, the summary max, the session
+not keeping the times, the log line dropping them, the report picking the
+wrong part or the fastest replies): all 9 caught. 484 tests pass. Not yet
+seen with real Groq replies in a call: Wednesday's run is the first.

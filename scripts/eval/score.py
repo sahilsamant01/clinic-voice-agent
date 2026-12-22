@@ -10,6 +10,8 @@ calls.json gives each call an "expect": {"name", "day", "time"}.
 import re
 from datetime import date, time, timedelta
 
+from clinic_voice.latency_report import percentile
+
 FIELDS = ("name", "day", "time")
 
 
@@ -167,3 +169,32 @@ def name_line(expect: dict, state: dict) -> str:
     else:
         verdict = "right" if _same_name(state.get("name"), expect["name"]) else "WRONG"
     return f"{verdict}, Deepgram confidence {said}"
+
+
+GROQ_PARTS = {"queue": "Groq's queue", "total": "Groq writing (prompt + completion)",
+              "net": "network and the rest"}
+
+
+def groq_report(rows: list[dict]) -> str:
+    """D-033: where the model's time went, over every reply of the run.
+    rows: one dict per reply (ms, None where missing), from each call's
+    groq_times. Then which part grows most on the slowest replies: the
+    slowest tenth by wait (at least 1), each part's mean there minus its
+    median over all replies."""
+    if not rows:
+        return "groq times (D-033): none recorded"
+    lines = [f"{'groq ms (D-033)':18} {'n':>4} {'p50':>7} {'p95':>7} {'max':>7}"]
+    for k in ("queue", "prompt", "completion", "total", "wait", "net"):
+        v = [r[k] for r in rows if r.get(k) is not None]
+        if v:
+            lines.append(f"{k:18} {len(v):4} {percentile(v, 50):7} {percentile(v, 95):7} {max(v):7}")
+    full = [r for r in rows if all(r.get(k) is not None for k in ("wait", *GROQ_PARTS))]
+    if full:
+        slow = sorted(full, key=lambda r: r["wait"], reverse=True)[:max(1, len(full) // 10)]
+        growth = {k: sum(r[k] for r in slow) / len(slow) - percentile([r[k] for r in full], 50)
+                  for k in GROQ_PARTS}
+        top = max(growth, key=growth.get)
+        lines.append(f"slowest {len(slow)} of {len(full)} replies (wait >= {slow[-1]['wait']} ms): "
+                     f"{GROQ_PARTS[top]} grows most, +{growth[top]:.0f} ms over its median ("
+                     + ", ".join(f"{k} +{g:.0f}" for k, g in growth.items()) + ")")
+    return "\n".join(lines)

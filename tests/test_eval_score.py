@@ -231,3 +231,36 @@ def test_name_line_wrong_and_not_heard_as_said():
 
 def test_name_line_when_the_call_expects_no_name():
     assert name_line({}, {"name": "Sam", "name_conf": 0.5}).startswith("not scored")
+
+
+from score import groq_report  # noqa: E402
+
+
+def _row(queue, total, wait, prompt=5):
+    return {"queue": queue, "prompt": prompt, "completion": total - prompt, "total": total,
+            "wait": wait, "net": wait - queue - total}
+
+
+def test_groq_report_shows_each_part_and_names_the_part_that_grows():
+    # 10 replies: 9 quick, 1 slow because Groq's queue was long (D-033).
+    rows = [_row(50, 300, 500) for _ in range(9)] + [_row(450, 310, 1000)]
+    out = groq_report(rows)
+    assert "queue                10      50     450     450" in out
+    assert "wait                 10     500    1000    1000" in out
+    assert "slowest 1 of 10 replies (wait >= 1000 ms): Groq's queue grows most, +400 ms" in out
+
+
+def test_groq_report_names_writing_when_that_grows():
+    rows = [_row(50, 300, 500) for _ in range(9)] + [_row(50, 700, 900)]
+    assert "Groq writing (prompt + completion) grows most, +400 ms" in groq_report(rows)
+
+
+def test_groq_report_with_missing_figures_still_shows_what_it_has():
+    rows = [{"queue": None, "prompt": None, "completion": None, "total": None, "wait": 400, "net": None}]
+    out = groq_report(rows)
+    assert "wait                  1     400     400     400" in out
+    assert "queue" not in out and "slowest" not in out
+
+
+def test_groq_report_with_no_replies():
+    assert groq_report([]) == "groq times (D-033): none recorded"
