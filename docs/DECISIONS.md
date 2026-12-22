@@ -1554,3 +1554,12 @@ with the clock set to a Thursday at 8 am and 5:30 pm); a breakage check
 of 8 deliberate faults (ignoring a full today, filling today instead of
 next week, the note line dropped or a day off, the session or note always
 treating today as open): all 8 caught. 470 tests pass.
+
+**Live check (2026-12-21, 21:52 Monday, logs/live-d032.log).** After
+hours, with no free times left today, the caller asked for "Monday". The
+call booked Monday 28 December at 10:00 in 5 turns, all details checked
+out (4 ok, 0 missing), and the time followed straight after the day, with
+no "which Monday?" loop. The log shows date_by=model and code_dates=0:
+the clinic note (same rule) gave the model the 28th and the model wrote
+it in its reply, so the session's fallback had nothing to fill. The
+"today still open" branch (a morning call) is not yet checked live.

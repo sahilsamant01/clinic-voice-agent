@@ -146,8 +146,13 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    the default (voice p50 324 -> 265 ms; run logs/eval-au1.out booked 2/4,
    0 wrong: see D-031 for the two model misses: a time picked from
    offered times not recorded, and "Monday" said on a Monday).
-   NEXT: (c) a second clean qwen run on another day (not a Monday, or
-   the date-sensitive calls change) before quoting a completion rate.
+   D-032: a weekday that is today means today while today still has free
+   times, next week once it has none; the note asks "today or the 28th?"
+   when today is open. 470 tests pass. Live check after hours: "Monday"
+   booked Monday 28 December, no repeated question (date came via the note
+   to the model; date_by=model). Morning branch not yet checked live.
+   NEXT: (c) a second clean qwen run on Wednesday 23 December or later
+   (not a Monday or Tuesday: the date-sensitive calls change) before quoting a completion rate.
    Then latency: the model's slow turns (Groq p95 ~1.0-1.1 s). That run also collects name_conf: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).
