@@ -1382,7 +1382,7 @@ def test_booking_details_are_never_spoken_shown_or_kept(client, stt, vad, llm, t
     assert not any("Priya" in t or "{" in t for t in tts["made"][0].spoken)  # not spoken
     second = llm["made"][0].calls[1]
     assert {"role": "assistant", "content": "Sure, what time?"} in second   # history: spoken words only
-    assert "turn 1 facts ok; date_by=model; known name=True date=True time=True check=outside_hours" in caplog.text
+    assert "turn 1 facts ok; date_by=model; time_by=model; known name=True date=True time=True check=outside_hours" in caplog.text
     assert "Priya" not in caplog.text                             # logs: booleans, never words
 
 
@@ -1658,7 +1658,7 @@ def test_details_from_earlier_turns_survive_a_fallback_turn(client, stt, vad, ll
     stt.kwargs = {"final_on_finalize": "Book me in"}
     one_turn_call(client, vad_probs=SPEECH_THEN_QUIET * 2, last_turn=2)
     assert llm["made"][0].plain == [False, False, True]
-    assert "turn 2 facts fallback; date_by=none; known name=True date=True time=True" in caplog.text
+    assert "turn 2 facts fallback; date_by=none; time_by=none; known name=True date=True time=True" in caplog.text
 
 
 # --- D-023: code fills a day the model left blank ---
@@ -1675,7 +1675,7 @@ def test_code_fills_the_day_the_model_left_blank(client, stt, vad, llm, caplog):
     vad["probs"] = SPEECH_THEN_QUIET
     stt.kwargs = {"final_on_finalize": "Tomorrow please."}
     one_turn_call(client)
-    assert "turn 1 facts ok; date_by=code; known name=False date=True" in caplog.text
+    assert "turn 1 facts ok; date_by=code; time_by=none; known name=False date=True" in caplog.text
     assert "code_dates=1" in caplog.text
     assert "Tomorrow" not in caplog.text and "tomorrow" not in caplog.text   # never the words
 
@@ -1711,7 +1711,74 @@ def test_unclear_day_words_are_left_to_the_model(client, stt, vad, llm, caplog):
     vad["probs"] = SPEECH_THEN_QUIET
     stt.kwargs = {"final_on_finalize": "I can't do tomorrow."}
     one_turn_call(client)
-    assert "turn 1 facts ok; date_by=none; known name=False date=False" in caplog.text
+    assert "turn 1 facts ok; date_by=none; time_by=none; known name=False date=False" in caplog.text
+
+
+# --- D-034: code fills a time the model left blank ---
+
+def _blank_time_reply(day):
+    return (f'{{"answer": "What time?", "date": "{day.isoformat()}", "name": null, "readback": null, "time": null}}',)
+
+
+@pytest.mark.settings(speculative_start=False, eval_state_path="EVAL_TMP")
+def test_a_bare_time_after_the_day_is_filled_by_code(client, stt, vad, llm, tmp_path, caplog):
+    # short-answers on Wednesday: the day is known, "Nine.", the model left the time blank.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day = _a_weekday_soon()
+    llm["kwargs"] = {"pieces": _blank_time_reply(day)}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Book me in", "Nine."]}
+    one_turn_call(client, vad_probs=SPEECH_THEN_QUIET * 2, last_turn=2)
+    assert "turn 1 facts ok; date_by=model; time_by=none;" in caplog.text    # not asked yet
+    assert "turn 2 facts ok; date_by=model; time_by=code; known name=False date=True time=True" in caplog.text
+    assert "code_times=1" in caplog.text
+    assert "Nine" not in caplog.text and "09:00" not in caplog.text          # never the time
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["time"] == "09:00" and row["date"] == day.isoformat()
+
+
+@pytest.mark.settings(clinic_note=True, speculative_start=False)
+def test_the_note_tells_the_model_the_callers_time_in_the_same_turn(client, stt, vad, llm, caplog):
+    day = _a_weekday_soon()
+    llm["kwargs"] = {"pieces": _blank_time_reply(day)}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Book me in", "Nine."]}
+    one_turn_call(client, vad_probs=SPEECH_THEN_QUIET * 2, last_turn=2)
+    second_note = llm["made"][0].calls[1][-1]["content"]
+    # checked by code either way (the demo calendar may hold 9 am that day)
+    assert "time 9 am" in second_note
+    assert any(f"9 am on {spoken} is {word}." in second_note
+               for spoken in [f"{day:%A} {day.day} {day:%B}"] for word in ("free", "taken"))
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_a_clear_time_with_the_day_is_filled_in_one_turn(client, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _blank_date_reply()}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Tomorrow at nine."}
+    one_turn_call(client)
+    assert "turn 1 facts ok; date_by=code; time_by=code; known name=False date=True time=True" in caplog.text
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_the_models_time_wins_over_the_callers_words(client, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _facts_reply(_a_weekday_soon())}          # time 08:00
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Tomorrow at nine."}
+    one_turn_call(client)
+    assert "time_by=model;" in caplog.text and "code_times=0" in caplog.text
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_a_bare_number_before_the_day_is_left_to_the_model(client, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces": _blank_date_reply()}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Two."}                            # the agent asked for the day
+    one_turn_call(client)
+    assert "time_by=none; known name=False date=False time=False" in caplog.text
 
 
 # --- D-024: the clinic note on each request ---
@@ -2248,7 +2315,7 @@ def test_todays_weekday_after_closing_is_filled_as_next_week(client, stt, vad, l
     vad["probs"] = SPEECH_THEN_QUIET
     stt.kwargs = {"final_on_finalize": "Thursday please."}
     one_turn_call(client)
-    assert "turn 1 facts ok; date_by=code; known name=False date=True" in caplog.text
+    assert "turn 1 facts ok; date_by=code; time_by=none; known name=False date=True" in caplog.text
     [request] = llm["made"][0].calls
     assert "Known: day Thursday 24 December" in request[-1]["content"]
 
@@ -2261,6 +2328,6 @@ def test_todays_weekday_while_today_is_open_asks_which(client, stt, vad, llm, mo
     vad["probs"] = SPEECH_THEN_QUIET
     stt.kwargs = {"final_on_finalize": "Thursday please."}
     one_turn_call(client)
-    assert "turn 1 facts ok; date_by=none; known name=False date=False" in caplog.text
+    assert "turn 1 facts ok; date_by=none; time_by=none; known name=False date=False" in caplog.text
     [request] = llm["made"][0].calls
     assert "Ask whether they mean today, Thursday 17 December, or Thursday 24 December." in request[-1]["content"]

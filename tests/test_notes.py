@@ -283,3 +283,48 @@ def test_no_choice_line_for_another_day_or_a_known_day(cal):
     assert "Ask whether" not in note(BookingState(), cal, "Friday please.")
     assert "Ask whether" not in note(BookingState(), cal, "")
     assert "Ask whether" not in note(BookingState(date=FRI), cal, "Thursday")
+
+
+# --- D-034: the caller's own time, checked by code ---
+
+def _wednesday_like_calendar(cal):
+    # Today's run: demo bookings split the free times into short lists.
+    for h, m in ((10, 0), (11, 30)):
+        cal.book(datetime(2026, 12, 18, h, m, tzinfo=TZ), "Someone", NOW)
+
+
+def test_a_bare_time_while_time_is_asked_is_checked_and_said_free(cal):
+    _wednesday_like_calendar(cal)
+    n = note(BookingState(date=FRI), cal, "Nine.")
+    assert "Known: day Friday 18 December, time 9 am. Name: not yet given." in n
+    assert "9 am on Friday 18 December is free." in n
+    assert "Free start" not in n                       # no menu to pick from
+    assert "Ask next for: the name." in n
+
+
+def test_the_callers_time_when_taken_says_so_with_the_free_times(cal):
+    _wednesday_like_calendar(cal)
+    n = note(BookingState(date=FRI), cal, "Around 10:00 would be good.")
+    assert "10 am on Friday 18 December is taken." in n
+    assert "Free start times on Friday 18 December: 9 am, 9:30 am; 10:30 am, 11 am; every half hour" in n
+
+
+def test_a_bare_number_before_time_is_asked_is_left_to_the_model(cal):
+    n = note(BookingState(), cal, "Two.")             # no day yet: the agent asked for the day
+    assert "time" not in n.split("Still needed:")[0].split("Known:")[1]
+    assert "Still needed: day, time, name." in n
+
+
+def test_a_clear_new_time_replaces_the_one_known(cal):
+    n = note(BookingState(date=FRI, time=time(9)), cal, "No. Make it 02:30.")
+    assert "time 2:30 pm" in n and "2:30 pm on Friday 18 December is free." in n
+
+
+def test_a_bare_number_once_time_is_known_changes_nothing(cal):
+    n = note(BookingState(date=FRI, time=time(9)), cal, "Two.")
+    assert "time 9 am" in n and "time 2 pm" not in n
+
+
+def test_a_range_is_left_to_the_model(cal):
+    n = note(BookingState(date=FRI), cal, "Any time after three in the afternoon.")
+    assert "Still needed: time, name." in n and "Free start times on Friday 18 December" in n

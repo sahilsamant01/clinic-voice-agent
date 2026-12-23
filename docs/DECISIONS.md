@@ -1336,6 +1336,19 @@ split into two turns, the second cutting off the first reply (the runner
 flags this, not a booking problem). Not booked, as expected. First of the
 two clean runs needed before quoting a completion rate.
 
+**Second clean full qwen run (2026-12-23, Wednesday, logs/eval-qwen4.out),
+after D-031 to D-033.** All 7 calls, 30 s apart, 0 Groq refusals.
+Bookings: completed 0/3 (change-mind, short-answers, fix-at-readback),
+WRONG 0, call-back line 2/2; book-simple excluded (Thursday 10:00 held by
+a demo booking). Booking details: name 5/7, day 6/7, time 2/6. In each
+failed call the caller gave a time and the model offered two times ("9 am
+or 9:30 am?") instead of recording it: the cause and the fix are D-034.
+off-topic asked "today, Wednesday 23 December, or Wednesday 30 December?"
+for "Wednesday" (D-032, as designed). First audio p50 921 ms, p95 1152 ms:
+PASS vs 1.2 s for the first time (max 2090 ms); barge-in duck p95 263 ms.
+With 0 bookings this run is not one of the two clean runs for a
+completion rate: a full run with D-034 is still needed.
+
 ## D-027 A free practice model for scripted runs (2026-12-18)
 
 **Context.** Groq's free tier allows 100 requests a day PER MODEL (Groq
@@ -1602,3 +1615,68 @@ time, the wait kept from an earlier request, the summary max, the session
 not keeping the times, the log line dropping them, the report picking the
 wrong part or the fastest replies): all 9 caught. 484 tests pass. Not yet
 seen with real Groq replies in a call: Wednesday's run is the first.
+
+**First real split (2026-12-23, logs/eval-qwen4.out, 37 replies).** p50 in
+ms: queue 56, prompt 87, completion 118, total 200, our wait 331, network
+61. On the slowest 3 replies (wait >= 527 ms) the queue grew most: +475 ms
+over its median, against +74 for Groq's own work and about 0 for the
+network. In the D-034 check run (15 replies) one reply sat 2,912 ms in the
+queue; alone it set that run's p95 (3,921 ms). So the slow tail is Groq's
+queue, not the prompt size, the reply length or the network: the next
+latency fix is a time limit on the wait with one retry (or another free
+model), not a shorter reply.
+
+## D-034 Code takes the caller's time (2026-12-23)
+
+**Problem.** Wednesday's clean run (logs/eval-qwen4.out) booked 0 of 3
+(0 wrong). The caller gave a time ("Nine.", "maybe two thirty", "Two in
+the afternoon") and the model answered with two offered times ("9 am or
+9:30 am?") without recording one: time 2/6. A replay of the "Nine." turn
+with the same messages: 0/5 with today's code, 0/5 with Monday's code
+(same note word for word), 2/3 with an empty calendar. So no code change
+since Monday caused it: demo bookings split the free times into short
+lists ("9 am, 9:30 am; 10:30 am, 11 am; ..."), the model reads the list
+as a menu and asks the caller to pick from it, and even on a smooth
+calendar it is unsure.
+
+**Decision.** As D-023 did for days: code reads a clear time from the
+caller's own words and the note says whether it is free ("9 am on
+Thursday 24 December is free"). Code fills the time when the model leaves
+it blank, never over the model's. Clear means one time, not negated in its
+clause, no range word (after, before, until, till, by, between, from). A
+bare number counts only while time is the next thing asked for. 9-11 am,
+12 and 1-8 pm, unless am/pm is said. Logs say time_by and code_times,
+never the time.
+
+**Rejected.** A prompt rule alone (the model already had the free times
+and still offered a choice). Removing the free-time list (it is what stops
+the model saying a free time is taken, D-029). Code always picking the
+nearest free time (it would book what the caller didn't ask for).
+
+**Limits.** Words code doesn't recognise stay with the model, as before.
+A misheard number becomes a wrong time, but the read-back catches it
+before booking (D-025).
+
+**Checked (2026-12-23).** 55 new tests (the reader on every scripted time
+phrase and the cases left to the model, the note saying the caller's time
+free or taken, a whole call where "Nine." is filled by code and kept, the
+model's time winning, a bare number before the day left alone). A
+breakage check of 12 deliberate faults: all 12 caught. 539 tests pass.
+Replay of the "Nine." turn on Wednesday's calendar: the note now says "9
+am on Thursday 24 December is free" and the model wrote time 9:00 and
+asked for the name 5/5 (was 0/5).
+
+**Scripted check (2026-12-23).** The first try of the four booking calls
+(logs/eval-d034.out) was broken by the Mac's battery sleep, which dropped
+the Deepgram sockets mid-call; only book-simple is usable from it: code
+filled its time (time_by=code), the note said 10 am was taken, and the
+agent said "I'm sorry, 10 am is taken. We have 9 am or 9:30 am free"
+(excluded from the count: a demo booking holds the slot). The three
+other calls rerun with the Mac kept awake (caffeinate; logs/eval-d034b.out):
+completed 3/3, WRONG 0, name right 3/3, booking details 3/3 each, turns
+to a booking [5, 5, 5]. Every time was recorded by the model itself
+(time_by=model): with the note saying "2:30 pm on Tuesday 29 December is
+free" the model no longer offered a choice, so code's fill was not needed
+in these calls. Latency in this short run: p50 1089 ms, p95 3921 ms, set
+by one Groq queue spike (D-033). Three calls on one day: a full clean run
+is still needed before quoting a completion rate.

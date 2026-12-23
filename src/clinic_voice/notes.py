@@ -8,7 +8,7 @@ from a date. A time is called free or taken only after code checked it.
 from datetime import date, datetime, time, timedelta
 
 from clinic_voice.appointments import SLOT, Appointments, TZ
-from clinic_voice.booking import BookingState, day_from_words, sayable_name, today_named
+from clinic_voice.booking import BookingState, day_from_words, sayable_name, time_asked, time_from_words, today_named
 
 NEXT_DAYS = 3        # with no day known: this many open days, first free run of morning and afternoon
 LIST_UP_TO = 4       # a run this short is said time by time ("every half hour" hid 10 am)
@@ -76,7 +76,9 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
     # in this turn is used now rather than a turn late.
     today_free = appointments is None or bool(appointments.free_slots(today, now))
     day = day_from_words(caller_text, today, days, today_free) or state.date
-    when = state.time
+    # D-034: a clear time in the caller's words is checked now, so the note
+    # says "9 am ... is free" instead of the model offering a menu of times.
+    when = time_from_words(caller_text, time_asked(state)) or state.time
     known = [f"day {spoken_day(day)}"] if day else []
     if when:
         known.append(f"time {spoken_time(when)}")

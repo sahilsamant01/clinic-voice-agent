@@ -158,8 +158,21 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    D-033 logs where the model's time goes (Groq queue, writing, our wait,
    network; numbers only) and the eval report names the part that grows on
    the slowest replies. 484 tests pass.
-   Then latency: read D-033's split from that run and pick one fix (queue:
-   time limit + retry or another free model; writing: shorter reply). That run also collects name_conf: compare it with
+   2026-12-23: second clean full qwen run (logs/eval-qwen4.out): booked
+   0/3, WRONG 0, time 2/6: the model offered "9 am or 9:30 am?" instead of
+   taking the caller's time; first audio p95 1152 ms (PASS, first time).
+   Groq split (D-033): the slow tail is Groq's queue (+475 ms on the
+   slowest 3), not writing time or network. D-034: code reads the caller's
+   clear time and the note says it is free or taken; fills the time only
+   when the model leaves it blank. 539 tests pass. Rerun of the three
+   booking calls (logs/eval-d034b.out, Mac kept awake): booked 3/3, WRONG
+   0, names 3/3; one 2.9 s Groq queue spike set that run's p95.
+   Runs need `caffeinate -i` on battery: the Mac sleeps every ~15 min and
+   drops the Deepgram sockets (logs/eval-d034.out was broken that way).
+   NEXT: (c) a full clean run with D-034 (with caffeinate, not a Monday or
+   Tuesday) before quoting a completion rate. Then latency: a time limit
+   on Groq's wait with one retry (D-033 says the queue is the tail).
+   name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).
 

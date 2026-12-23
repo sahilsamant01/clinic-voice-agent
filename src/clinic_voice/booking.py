@@ -68,6 +68,76 @@ def day_from_words(text: str, today: date, days: set[date], today_free: bool = T
     return d if d in days else None
 
 
+_HOUR_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+               "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
+_MINUTE_WORDS = {"o'clock": 0, "fifteen": 15, "thirty": 30, "forty five": 45, "forty-five": 45}
+_TIME = re.compile(
+    r"\b(?:(?P<part>half|quarter) past )?"
+    r"(?P<hour>\d{1,2}|" + "|".join(_HOUR_WORDS) + r")"
+    r"(?::(?P<mm>\d{2})|\s+(?P<mword>o'clock|fifteen|thirty|forty[- ]five))?"
+    r"(?:\s*(?P<ampm>am|pm))?"
+    r"(?=\W|$)")
+_RANGE = re.compile(r"\b(after|before|until|till|by|between|from)\b")
+_HALF = re.compile(r"\b(half|quarter)\b")
+
+
+def time_asked(state: "BookingState") -> bool:
+    """Time is the next thing the agent asks for: the day is known and the
+    time is not (code asks day, then time, then name). D-034."""
+    return state.date is not None and state.time is None
+
+
+def time_from_words(text: str, asked: bool = False) -> time | None:
+    """The time the caller said in their own words, only when it is clear
+    (D-034): exactly one, not negated or a range word in its own clause.
+    A bare number ("Nine.") counts only when `asked`: time is the next
+    thing the agent asks for. 9-11 am, 12 and 1-8 pm unless am/pm (or
+    morning/afternoon) is said. Anything else: None (left to the model)."""
+    t = text.lower().replace("\u2019", "'")
+    t = re.sub(r"\b([ap])\.m\.?", r"\1m", t)  # "a.m." -> "am", so its dots end no clause
+    found = list(_TIME.finditer(t))
+    if len(found) != 1:
+        return None
+    m = found[0]
+    start = max((i + 1 for i, c in enumerate(t[:m.start()]) if c in ".,!?;"), default=0)
+    end = next((m.end() + i for i, c in enumerate(t[m.end():]) if c in ".,!?;"), len(t))
+    clause = t[start:end]
+    if _NEGATION.search(clause) or _RANGE.search(clause):
+        return None
+    if _HALF.search(clause) and not m["part"]:
+        return None  # "quarter to nine": not read here
+    word = m["hour"]
+    hour = int(word) if word.isdigit() else _HOUR_WORDS[word]
+    minute = int(m["mm"]) if m["mm"] else _MINUTE_WORDS.get((m["mword"] or "").replace("-", " "), 0)
+    if m["part"]:
+        minute = 30 if m["part"] == "half" else 15
+    tail = t[m.end():end]
+    strong = bool(m["part"] or m["mm"] or m["mword"] or m["ampm"]
+                  or re.search(r"\bat\s+$", t[start:m.start()])
+                  or re.match(r"\s+in the (morning|afternoon|evening)\b", tail))
+    if not strong and not asked:
+        return None
+    if minute > 59:
+        return None
+    if m["mm"] and 13 <= hour <= 23:
+        return time(hour, minute)  # "14:30": already 24-hour
+    if not 1 <= hour <= 12:
+        return None
+    if m["ampm"]:
+        pm = m["ampm"] == "pm"
+    elif re.search(r"\b(afternoon|evening)\b", t):
+        pm = True
+    elif re.search(r"\bmorning\b", t):
+        pm = False
+    else:
+        pm = hour == 12 or hour <= 8  # the clinic opens 9 am to 5 pm
+    if pm and hour < 12:
+        hour += 12
+    elif not pm and hour == 12:
+        hour = 0
+    return time(hour, minute)
+
+
 def _clauses(text: str) -> list[str]:
     return _CLAUSE_END.split(text.lower().replace("\u2019", "'"))
 

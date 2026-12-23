@@ -247,3 +247,54 @@ def test_a_full_today_changes_nothing_else():
     assert day_from_words("Friday", THU, DAYS14, today_free=False) == date(2026, 12, 18)
     assert day_from_words("I can't do Thursday", THU, DAYS14, today_free=False) is None
     assert day_from_words("Thursday", THU, {THU}, today_free=False) is None   # next week not offered
+
+
+# --- D-034: the caller's own time ---
+
+from clinic_voice.booking import time_from_words  # noqa: E402
+
+
+@pytest.mark.parametrize("text, asked, expected", [
+    # as Deepgram wrote the scripted lines
+    ("Nine.", True, time(9)),
+    ("Ten is fine.", True, time(10)),
+    ("Around 10:00 would be good.", False, time(10)),
+    ("In the afternoon, maybe 02:30.", False, time(14, 30)),
+    ("Two in the afternoon.", False, time(14)),
+    ("No. Make it 02:30.", False, time(14, 30)),        # "No." is another clause: a correction
+    ("It was for Friday at nine.", False, time(9)),     # "at" makes it a time
+    # other clear forms
+    ("half past two", False, time(14, 30)),
+    ("quarter past ten", False, time(10, 15)),
+    ("9 a.m. please", False, time(9)),
+    ("3pm", False, time(15)),
+    ("twelve thirty", False, time(12, 30)),
+    ("14:30", False, time(14, 30)),                     # already 24-hour
+    ("Ten in the morning", False, time(10)),
+    ("eight o'clock in the morning", False, time(8)),   # morning wins over the 1-8 pm rule
+    ("Four.", True, time(16)),
+    ("Eleven.", True, time(11)),
+    ("Twelve.", True, time(12)),
+    ("Five forty-five", False, time(17, 45)),
+    ("Nine’s fine", True, time(9)),                     # curly apostrophe
+])
+def test_time_from_words_reads_a_clear_time(text, asked, expected):
+    assert time_from_words(text, asked) == expected
+
+
+@pytest.mark.parametrize("text, asked", [
+    ("Nine.", False),                                   # bare, and time was not asked for
+    ("for my two kids", False),
+    ("Any day after three in the afternoon.", True),    # a range, not a time
+    ("before ten", True), ("until four", True), ("between two and four", True),
+    ("by eleven", True), ("from nine", True), ("till three", True),
+    ("Morning is best.", True), ("Yes.", True), ("Chris.", True),
+    ("nine or ten", True),                              # two times
+    ("not nine", True), ("Nine doesn't work.", True), ("never at ten", True),
+    ("quarter to nine", True),                          # not read here
+    ("Thursday the 24th", True), ("the 28th", True),    # a date, not a time
+    ("Ten sixty", False), ("25:00", False), ("0:30", False), ("thirteen", True),
+    ("", True),
+])
+def test_time_from_words_leaves_unclear_words_to_the_model(text, asked):
+    assert time_from_words(text, asked) is None
