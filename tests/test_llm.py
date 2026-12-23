@@ -260,3 +260,180 @@ async def test_wait_is_measured_to_first_text_and_reset_each_request():
     assert chat.last_wait_s is None  # no text, no wait; the old one is not kept
     await client.aclose()
     await chat._client.aclose()
+
+
+# D-035: a reply with no text by the deadline is asked once more.
+
+import asyncio  # noqa: E402
+
+
+def slow_sse(delay_s, *chunks):
+    """A stream that waits delay_s before sending `chunks`."""
+    async def body():
+        await asyncio.sleep(delay_s)
+        yield sse(*chunks)
+    return body()
+
+
+def stalls_then_answers(first_delay_s=5.0, second_delay_s=0.0):
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        delay = first_delay_s if len(seen) == 1 else second_delay_s
+        return httpx.Response(200, content=slow_sse(delay, delta(content="Hi"), "[DONE]"))
+    return handler, seen
+
+
+async def test_a_stalled_request_is_sent_once_more_and_its_reply_used():
+    handler, seen = stalls_then_answers()
+    chat, client = make_chat(handler, first_text_s=0.1)
+    assert chat.slow_retries == 0 and chat.last_slow_retry is False
+    assert await collect(chat) == ["Hi"]
+    assert len(seen) == 2 and seen[0] == seen[1]  # the same request again
+    assert chat.slow_retries == 1 and chat.last_slow_retry is True
+    # Wait counts from the retry, so D-033's network figure stays honest.
+    assert chat.last_wait_s is not None and chat.last_wait_s < 0.1
+    await client.aclose()
+
+
+async def test_a_fast_reply_is_never_retried():
+    handler, seen = stalls_then_answers(first_delay_s=0.0)
+    chat, client = make_chat(handler, first_text_s=0.1)
+    assert await collect(chat) == ["Hi"]
+    assert len(seen) == 1 and chat.slow_retries == 0 and chat.last_slow_retry is False
+    await client.aclose()
+
+
+async def test_the_retry_has_no_deadline_of_its_own():
+    # Only one retry: the second request may take longer than the deadline.
+    handler, seen = stalls_then_answers(second_delay_s=0.3)
+    chat, client = make_chat(handler, first_text_s=0.1)
+    assert await collect(chat) == ["Hi"]
+    assert len(seen) == 2 and chat.slow_retries == 1
+    await client.aclose()
+
+
+async def test_a_failed_retry_is_the_usual_error_not_a_third_request():
+    seen = []
+
+    def handler(request):
+        seen.append(1)
+        if len(seen) == 1:
+            return httpx.Response(200, content=slow_sse(5.0, delta(content="Hi"), "[DONE]"))
+        raise httpx.ReadTimeout("no bytes", request=request)
+
+    chat, client = make_chat(handler, first_text_s=0.1)
+    with pytest.raises(LlmError, match="timeout"):
+        await collect(chat)
+    assert len(seen) == 2 and chat.slow_retries == 1
+    await client.aclose()
+
+
+async def test_the_deadline_is_only_for_the_first_text():
+    # A pause after the first text is writing, not queueing: never retried.
+    async def pausing_body():
+        yield sse(delta(content="Hi"))
+        await asyncio.sleep(0.3)
+        yield sse(delta(content=" there"), "[DONE]")
+
+    seen = []
+
+    def pausing(request):
+        seen.append(1)
+        return httpx.Response(200, content=pausing_body())
+
+    chat, client = make_chat(pausing, first_text_s=0.1)
+    assert await collect(chat) == ["Hi", " there"]
+    assert len(seen) == 1 and chat.slow_retries == 0
+    await client.aclose()
+
+
+async def test_text_free_chunks_do_not_count_as_the_first_text():
+    # Groq sends a role chunk before any words: the deadline still runs.
+    seen = []
+
+    def handler(request):
+        seen.append(1)
+        if len(seen) == 1:
+            async def body():
+                yield sse(delta(role="assistant"))
+                await asyncio.sleep(5.0)
+                yield sse(delta(content="late"), "[DONE]")
+            return httpx.Response(200, content=body())
+        return httpx.Response(200, content=sse(delta(role="assistant"), delta(content="Hi"), "[DONE]"))
+
+    chat, client = make_chat(handler, first_text_s=0.1)
+    assert await collect(chat) == ["Hi"]
+    assert len(seen) == 2
+    await client.aclose()
+
+
+async def test_deadline_zero_turns_the_retry_off():
+    handler, seen = stalls_then_answers(first_delay_s=0.3)
+    chat, client = make_chat(handler, first_text_s=0)
+    assert await collect(chat) == ["Hi"]
+    assert len(seen) == 1 and chat.slow_retries == 0
+    await client.aclose()
+
+
+async def test_an_error_before_the_deadline_is_not_retried():
+    seen = []
+
+    def handler(request):
+        seen.append(1)
+        return httpx.Response(429, headers={"retry-after": "7"})
+
+    chat, client = make_chat(handler, first_text_s=0.1)
+    with pytest.raises(LlmError, match="429"):
+        await collect(chat)
+    assert len(seen) == 1 and chat.slow_retries == 0
+    await client.aclose()
+
+
+async def test_an_empty_reply_before_the_deadline_is_not_retried():
+    # Empty replies have their own retry in the session (D-017).
+    seen = []
+
+    def handler(request):
+        seen.append(1)
+        return httpx.Response(200, content=sse(delta(role="assistant"), "[DONE]"))
+
+    chat, client = make_chat(handler, first_text_s=0.1)
+    assert await collect(chat) == []
+    assert len(seen) == 1 and chat.slow_retries == 0
+    await client.aclose()
+
+
+async def test_last_slow_retry_is_reset_each_request():
+    handler, seen = stalls_then_answers()
+    chat, client = make_chat(handler, first_text_s=0.1)
+    await collect(chat)
+    assert chat.last_slow_retry is True
+    await collect(chat)  # third request answers at once
+    assert chat.last_slow_retry is False and chat.slow_retries == 1
+    await client.aclose()
+
+
+async def test_a_cancelled_caller_cancels_the_wait_without_a_retry():
+    # A discarded hidden reply (D-015) must not leave a retry behind.
+    handler, seen = stalls_then_answers()
+    chat, client = make_chat(handler, first_text_s=0.2)
+    task = asyncio.create_task(collect(chat))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.3)
+    assert len(seen) == 1 and chat.slow_retries == 0
+    await client.aclose()
+
+
+def test_app_passes_the_first_text_deadline(monkeypatch):
+    from clinic_voice import app as app_module
+    from clinic_voice.config import Settings
+
+    monkeypatch.setattr(app_module.app.state, "http", None, raising=False)
+    keys = {"groq_api_key": "gq-test-value", "deepgram_api_key": "dg-test-value"}
+    assert app_module.groq_factory(Settings(**keys))._first_text_s == 0.9
+    assert app_module.groq_factory(Settings(**keys, llm_first_text_s=0))._first_text_s == 0

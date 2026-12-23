@@ -1680,3 +1680,50 @@ free" the model no longer offered a choice, so code's fill was not needed
 in these calls. Latency in this short run: p50 1089 ms, p95 3921 ms, set
 by one Groq queue spike (D-033). Three calls on one day: a full clean run
 is still needed before quoting a completion rate.
+
+## D-035 Retry a reply stuck in Groq's queue (2026-12-23)
+
+**Problem.** D-033's split shows the slow replies are Groq's queue, not
+its writing time or the network: on Wednesday's slowest 3 replies the
+queue grew +475 ms over its median; in the D-034 check run one reply sat
+2,912 ms in the queue and alone set that run's p95 (3,921 ms). A normal
+reply is quick: our wait from request to first text p50 331 ms, p95
+537 ms.
+
+**Decision.** If no reply text has arrived 0.9 s after the request was
+sent, cancel it and send the same request once more. The retry has only
+the usual 3 s timeout and is never retried itself. Nothing has reached the
+caller at that point, so the retry is invisible to them. It lives in the
+Groq client (GroqChat.stream), so the session is unchanged; the hidden
+early reply (D-015) gets it too. Setting llm_first_text_s (0 turns it
+off). An error or an empty reply before the deadline is not retried here
+(errors keep their own handling; empty replies have D-017). Logged: a
+slow_retries count in the call summary, the eval state and the run report.
+D-033's times come from the request that answered, so its network figure
+stays honest; the turn latency report measures what the caller waited,
+retry included.
+
+**Why 0.9 s.** Well above the p95 wait (537 ms), so it should trigger on
+about 1-3 replies in 37; a stuck reply then costs about 0.9 + 0.33 = 1.2 s
+instead of 2.9 s.
+
+**Rejected.** Always sending two requests and keeping the faster (doubles
+use of the 100-a-day limit). Switching models now (changes booking
+behaviour right after D-034 got it working). A shorter reply (writing
+time is not the slow part).
+
+**Limits.** A retry uses one more of the 100 requests a day and more of
+the 8K tokens a minute; the cancelled request may still count. If all of
+Groq's queue is slow, the retry waits too, and the caller waits up to
+0.9 s longer than without it, once per turn at most.
+
+**Checked (2026-12-23).** 13 new tests (a stalled request sent once more
+and its reply used, the same request body, a fast reply never retried,
+the retry with no deadline of its own, a failed retry giving the usual
+error and no third request, a pause after the first text not retried,
+role-only chunks not counting as text, 0 turning it off, errors and empty
+replies before the deadline not retried, the flag reset per request, a
+cancelled hidden reply leaving no retry behind, the app passing the
+setting, the call summary and eval state). A breakage check of 13
+deliberate faults: all 13 caught. 552 tests pass. Not yet checked in a
+scripted run.

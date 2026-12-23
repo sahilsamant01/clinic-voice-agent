@@ -119,6 +119,7 @@ class LlmClient(Protocol):
     last_usage: dict | None
     remaining_tokens: str | None
     last_wait_s: float | None  # D-033
+    slow_retries: int  # D-035: requests sent again after no text by the deadline
 
     def stream(self, messages: list[dict]) -> AsyncIterator[str]: ...
 
@@ -388,9 +389,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d rate_limits=%d groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d rate_limits=%d slow_retries=%d groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.rate_limits, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
+                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.rate_limits, self.llm.slow_retries, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -413,6 +414,7 @@ class CallSession:
                "check": b.last_check, "facts": b.facts, "booked": b.booked is not None,
                "name_conf": self.name_conf,  # D-030
                "groq_times": self.groq_times,  # D-033: ms only
+               "slow_retries": self.llm.slow_retries,  # D-035
                # D-026: what code actually booked (the details may change after)
                "booked_slot": {"name": b.booked[0], "date": b.booked[1].isoformat(),
                                "time": b.booked[2].strftime("%H:%M")} if b.booked else None}

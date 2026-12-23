@@ -169,9 +169,12 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    0, names 3/3; one 2.9 s Groq queue spike set that run's p95.
    Runs need `caffeinate -i` on battery: the Mac sleeps every ~15 min and
    drops the Deepgram sockets (logs/eval-d034.out was broken that way).
-   NEXT: (c) a full clean run with D-034 (with caffeinate, not a Monday or
-   Tuesday) before quoting a completion rate. Then latency: a time limit
-   on Groq's wait with one retry (D-033 says the queue is the tail).
+   D-035: no reply text 0.9 s after sending -> the same request once
+   more (llm_first_text_s, 0 = off); slow_retries in the call summary and
+   run report. 552 tests pass. Not yet seen in a run.
+   NEXT: (c) a full clean run with D-034 and D-035 (with caffeinate, not a
+   Monday or Tuesday; Groq's 100 requests a day were nearly used on the
+   23rd) before quoting a completion rate or p95.
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

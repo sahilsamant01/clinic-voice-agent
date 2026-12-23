@@ -56,6 +56,7 @@ def groq_factory(settings: Settings) -> LlmClient:
         temperature=settings.llm_temperature,
         reasoning_effort=settings.groq_reasoning_effort,
         timeout_s=settings.llm_timeout_s,
+        first_text_s=settings.llm_first_text_s,
         response_format=(
             {"type": "json_schema", "json_schema": REPLY_SCHEMA} if settings.llm_json_reply else None),
     )

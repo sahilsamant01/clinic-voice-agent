@@ -13,6 +13,7 @@ We yield only answer text. Reasoning ("thinking") pieces, if a model sends
 any, are skipped: they are never spoken.
 """
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator, Iterable
@@ -79,6 +80,7 @@ class GroqChat:
         temperature: float = 0.3,
         reasoning_effort: str | None = "none",
         timeout_s: float = 3.0,
+        first_text_s: float = 0,
         response_format: dict | None = None,
     ) -> None:
         # The client is shared by every call in the process so requests
@@ -97,6 +99,10 @@ class GroqChat:
         self.last_usage: dict | None = None
         self.remaining_tokens: str | None = None  # tokens/min left (rate limit)
         self.last_wait_s: float | None = None  # request sent -> first text (D-033)
+        # D-035: no text this long after sending -> ask once more (0: never).
+        self._first_text_s = first_text_s
+        self.slow_retries = 0            # this call's retries so far
+        self.last_slow_retry = False     # did the latest request need one?
 
     async def stream(self, messages: list[dict], plain: bool = False) -> AsyncIterator[str]:
         """plain=True: no reply format, so Groq has nothing to reject (D-021 fallback)."""
@@ -111,6 +117,31 @@ class GroqChat:
             body["reasoning_effort"] = self._reasoning_effort
         if self._response_format and not plain:
             body["response_format"] = self._response_format
+        self.last_slow_retry = False
+        if self._first_text_s > 0:
+            replies = self._stream_once(body)
+            try:
+                try:
+                    async with asyncio.timeout(self._first_text_s):
+                        first = await anext(replies)
+                except StopAsyncIteration:
+                    return  # an empty reply: the session asks again itself (D-017)
+                except TimeoutError:
+                    # Stuck in Groq's queue (D-033): nothing reached the caller
+                    # yet, so the same request once more costs them nothing.
+                    self.slow_retries += 1
+                    self.last_slow_retry = True
+                else:
+                    yield first
+                    async for piece in replies:
+                        yield piece
+                    return
+            finally:
+                await replies.aclose()
+        async for piece in self._stream_once(body):  # the retry: no deadline of its own
+            yield piece
+
+    async def _stream_once(self, body: dict) -> AsyncIterator[str]:
         headers = {"Authorization": f"Bearer {self._api_key.get_secret_value()}"}
         self.last_usage = None
         self.last_wait_s = None
