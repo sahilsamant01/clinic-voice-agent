@@ -36,7 +36,7 @@ def test_summary_has_no_words():
     assert "Jordan" not in str(summary)
     assert summary == {"name": True, "date": True, "time": False, "check": None,
                        "facts": {"ok": 1, "missing": 1, "invalid": 0}, "booked": False,
-                       "callback": False, "spelled": None}
+                       "callback": False, "spelled": None, "confirming": False}
 
 
 def test_system_prompt_lists_days_to_copy_and_asks_for_json():
@@ -314,6 +314,10 @@ from clinic_voice.booking import letters_from_words, spelled_name  # noqa: E402
     ("N, G, U, Y, E, N.", "nguyen"),
     ("T a y l o r please", "taylor"),
     ("Sure. L e e.", "lee"),
+    # D-038: Deepgram writes "double S" and some fast spellings as one word in capitals
+    ("ROSS.", "ross"),
+    ("KELLY", "kelly"),
+    ("It's LEE.", "lee"),
 ])
 def test_letters_from_words_reads_one_spelled_word(text, want):
     assert letters_from_words(text) == want
@@ -327,6 +331,8 @@ def test_letters_from_words_reads_one_spelled_word(text, want):
     "S h a h, and P r i y a",  # two spellings: which one?
     "Yes.",
     "x " * 31,                 # far too long for a name
+    "L ye.",                   # D-038: a merged "E E" is not guessed at
+    "ROSS, R o s s",           # D-038: two spellings again
 ])
 def test_letters_from_words_leaves_unclear_words_alone(text):
     assert letters_from_words(text) is None
@@ -354,8 +360,10 @@ def test_spelling_state_takes_the_letters_then_ignores_the_old_name():
     s.merge(Facts(name="Sam Gooyan"))
     s.spell_asked = 1
     assert s.spelling_answered()
-    assert s.take_spelling("nguyen") == "yes" and s.name == "Sam Nguyen"
-    assert not s.spelling_answered()
+    assert s.take_spelling("nguyen") == "confirm" and s.name == "Sam Gooyan"   # D-038: not yet
+    assert s.candidate == "Sam Nguyen" and s.confirming() and not s.spelling_answered()
+    assert s.take_confirmation("Yes.") == "yes" and s.name == "Sam Nguyen"
+    assert not s.confirming() and not s.spelling_answered()
     s.merge(Facts(name="Sam Gooyan"))   # the model repeats what it heard
     assert s.name == "Sam Nguyen" and s.spelled == "yes"
     s.merge(Facts(name="sam nguyen"))   # the same name in other capitals: no reset
@@ -367,6 +375,7 @@ def test_a_new_name_after_spelling_is_spelled_again():
     s.merge(Facts(name="Sam Gooyan"))
     s.spell_asked = 1
     s.take_spelling("nguyen")
+    s.take_confirmation("yes")
     s.merge(Facts(name="Priya Shah"))
     assert s.name == "Priya Shah"
     assert (s.spelled, s.spell_asked, s.name_heard) == (None, 0, None)
@@ -387,7 +396,8 @@ def test_spell_lines_ask_for_the_surname_or_the_name_and_differ_when_asked_again
     assert spell_line("Sam Gooyan") == "Thanks. Could you spell your surname for me, letter by letter?"
     assert spell_line("Chris") == "Thanks. Could you spell your name for me, letter by letter?"
     assert spell_line("Sam Gooyan", again=True) == (
-        "Sorry, I didn't catch that. Could you spell your surname one letter at a time?")
+        "Sorry, I didn't catch that. Could you spell your surname one letter at a time? "
+        "For a double letter you can say double, like double E.")  # D-038
     assert "Gooyan" not in spell_line("Sam Gooyan")  # the heard name is not said back
 
 
@@ -402,3 +412,38 @@ def test_day_reason_says_closed_or_too_far_and_none_for_open_days():
     assert day_reason(date(2026, 12, 28), now) is None        # Monday
     assert day_reason(date(2026, 12, 25) + timedelta(days=63), now) == "too_far"
     assert day_reason(date(2026, 12, 25), now) is None        # today: a time may pass, not the day
+
+
+# D-038: a spelling that changes the heard name is said back first.
+
+def _asked(name):
+    s = BookingState()
+    s.merge(Facts(name=name))
+    s.spell_asked = 1
+    return s
+
+
+def test_a_spelling_that_matches_the_heard_name_needs_no_confirming():
+    s = _asked("Jordan Lee")
+    assert s.take_spelling("lee") == "yes" and s.name == "Jordan Lee" and s.candidate is None
+
+
+def test_no_to_the_letters_asks_again_then_keeps_the_heard_name():
+    s = _asked("Jordan Lee")
+    assert s.take_spelling("lep") == "confirm"
+    assert s.take_confirmation("No.") == "again" and s.candidate is None and s.spelled is None
+    s.spell_asked = 2
+    assert s.take_spelling("laa") == "confirm"
+    assert s.take_confirmation("No, that's wrong.") == "unclear"
+    assert s.name == "Jordan Lee" and s.spelled == "unclear"
+
+
+def test_an_unclear_answer_to_the_letters_counts_as_no():
+    s = _asked("Jordan Lee")
+    s.take_spelling("lep")
+    assert s.take_confirmation("Hmm, sorry?") == "again" and s.name == "Jordan Lee"
+
+
+def test_letters_said_back_one_by_one():
+    from clinic_voice.prompts import letters_line
+    assert letters_line("Nguyen") == "I have N, G, U, Y, E, N. Is that right?"

@@ -1901,3 +1901,65 @@ calendar; 5 tries each): today's code 1/5 moved to Monday 9 am (2 kept
 Saturday and asked for the name, 1 repeated the offer, 1 moved without
 the time); with D-037 5/5 wrote Monday 9 am and asked for the name. Not
 yet checked in a scripted run.
+
+## D-038 Spellings Deepgram joins up, and a changed spelling said back (2026-12-25)
+
+**Problem.** In the D-036 run, "L E E" said fast came back as "L ye." and
+the reader, which needs single letters, asked again. A streaming check
+showed more (16 clips, two macOS voices, the app's own Deepgram client at
+real speed, 50 s of audio, ~0.6 cents, no Groq):
+
+| Said | Daniel | Karen |
+|---|---|---|
+| "L E E." | L ye. | L e a. |
+| "L, E, E." | LEP. | L a d. |
+| "L, double E." | LEE. | LAA. |
+| "R O S S." / "R, O, double S." | ROSS. / ROSS. | ROSS. / ROSS |
+| "K E L L Y." / "K, E, double L, Y." | K e l l y. / KELLY. | K e l l y. / KELLY |
+| "T, A, Y, L, O, R." | T a y l o r. | T a y l o r |
+
+Two findings. Deepgram writes "double S" and some fast spellings as one
+word in capitals (ROSS, KELLY, LEE), which the reader missed. And the
+letter E is often misheard (4 of the 6 "Lee" clips: LEP, LAA, "L e a", "L
+a d"): the reader would take "L e a" and book "Jordan Lea", and the
+read-back, which doesn't spell, sounds right. So a spelling could make a
+name worse, unheard.
+
+**Decision.** In the spelling-answer turn, a word in capitals counts as a
+spelling (one spelling only, as before). When the spelled surname differs
+from the heard one, code says the letters back: "I have N, G, U, Y, E,
+N. Is that right?". Only a clear yes in the caller's own words takes the
+spelled name; anything else counts as no and asks for the spelling again
+(within D-036's two tries), then the heard name is kept. A spelling that
+matches the heard name (Lee spelled L-E-E) is not said back: no extra
+turn. In the confirm turn, as in the spelling turn, the model's version
+of the name is not taken. The ask-again line adds "For a double letter
+you can say double, like double E." Logs: spelled=confirm, "letters said
+back", spelling confirmed=yes/again/unclear, never the letters.
+
+**Rejected.** Reading a merged word like "ye" as a doubled letter (one
+sample; streaming varies). Mapping every letter-name word ("bee", "see",
+"you", "why") to a letter (real words). Turning off smart format (changes
+every transcript). Spelling the name back in every read-back (long; a
+matching spelling needs nothing).
+
+**Scripted calls.** change-mind now says "L, double E." as callers often
+do (Daniel's voice: "LEE." in the check). A scripted caller answers in a
+fixed order, so if Deepgram mishears its letters, its next line ("Yes,
+that's right.") would confirm a wrong spelling said back: a limit of
+fixed scripts, not of the agent.
+
+**Limits.** Synthetic voices only. E and other letters that sound alike
+are still misheard; saying them back makes that heard, not fixed. One
+more turn when a spelling changes the name.
+
+**Checked (2026-12-25).** 12 new tests (capitals read as a spelling and a
+merged "ye" left alone; the state: a match needs no confirming, a change
+waits for a yes, no or unclear asks again then keeps the heard name; the
+letters said back one by one; the double hint; whole calls: a match not
+said back, misheard letters refused twice and never booked, the model's
+garbled name at the confirm turn not taken), and the D-036 call tests
+now include the confirm turn. A breakage check of 13 deliberate faults:
+12 caught; the missed one (the model's name taken at the confirm turn)
+now has its own test and is caught. 605 tests pass. Not yet checked in a
+scripted run.

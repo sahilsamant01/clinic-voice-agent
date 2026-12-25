@@ -1888,7 +1888,7 @@ def test_the_prompt_takes_a_free_time_and_never_repeats():
 
 # --- D-025: read-back and booking in code ---
 
-from clinic_voice.prompts import ASK_AGAIN, JUST_TAKEN, ONE_PER_CALL, booked_line, readback_line, spell_line  # noqa: E402
+from clinic_voice.prompts import ASK_AGAIN, JUST_TAKEN, ONE_PER_CALL, booked_line, letters_line, readback_line, spell_line  # noqa: E402
 
 # D-036's spelling step is off here: these tests are about the read-back.
 B4 = dict(llm_json_reply=True, speculative_start=False, spell_names=False)
@@ -2378,16 +2378,21 @@ def test_spelled_surname_replaces_the_heard_one_and_is_booked(client, cal, stt, 
     llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priya Sha", day, at),
                                         # the model's own go at the letters is not taken
                                         _reply("Thanks.", "S H A H"),
+                                        _reply("Good.", "Priya Sha"),
                                         _reply("Great.", readback="yes")]}
-    vad["probs"] = SPEECH_THEN_QUIET * 3
-    stt.kwargs = {"final_on_finalize": ["Priya Sha, that day at that time.", "S h a h.", "Yes please."]}
-    done = _turns(client, 3)
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Priya Sha, that day at that time.", "S h a h.", "Yes.", "Yes please."]}
+    done = _turns(client, 4)
     assert done[1]["text"] == spell_line("Priya Sha") and done[1]["by"] == "code"
     assert "surname" in done[1]["text"]
-    assert done[2]["text"] == readback_line("Priya Shah", day, at) and done[2]["by"] == "code"
-    assert done[3]["text"] == booked_line(day, at)
+    # D-038: the spelling changes the heard name, so the letters are said back first
+    assert done[2]["text"] == letters_line("Shah") == "I have S, H, A, H. Is that right?"
+    assert done[2]["by"] == "code"
+    assert done[3]["text"] == readback_line("Priya Shah", day, at) and done[3]["by"] == "code"
+    assert done[4]["text"] == booked_line(day, at)
     assert _bookings(cal, day) == sorted(before + [(at, "Priya Shah")])
-    assert "turn 1 spelling asked (1)" in caplog.text and "turn 2 spelled=yes letters=4" in caplog.text
+    assert "turn 1 spelling asked (1)" in caplog.text and "turn 2 spelled=confirm letters=4" in caplog.text
+    assert "turn 2 letters said back" in caplog.text and "turn 3 spelling confirmed=yes" in caplog.text
     assert "Priya" not in caplog.text and "S h a h" not in caplog.text  # no words in logs
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
     assert row["spelled"] == "yes" and row["booked_slot"]["name"] == "Priya Shah"
@@ -2412,12 +2417,13 @@ def test_unclear_spelling_is_asked_again_then_the_heard_name_is_read_back(client
 @pytest.mark.settings(**D36)
 def test_a_one_word_name_is_spelled_whole(client, cal, stt, vad, llm):
     day, at = _free_slot(cal)
-    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priyasha", day, at), _reply("Thanks.")]}
-    vad["probs"] = SPEECH_THEN_QUIET * 2
-    stt.kwargs = {"final_on_finalize": ["Priyasha.", "P r i y a s h a h."]}
-    done = _turns(client, 2)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priyasha", day, at), _reply("Thanks."), _reply("Ok.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Priyasha.", "P r i y a s h a h.", "Yes, that's right."]}
+    done = _turns(client, 3)
     assert done[1]["text"] == spell_line("Priyasha") and "your name" in done[1]["text"]
-    assert done[2]["text"] == readback_line("Priyashah", day, at)
+    assert done[2]["text"] == letters_line("Priyashah")
+    assert done[3]["text"] == readback_line("Priyashah", day, at)
 
 
 @pytest.mark.settings(**D36)
@@ -2426,12 +2432,14 @@ def test_the_model_repeating_the_heard_name_keeps_the_spelling(client, cal, stt,
     before = _bookings(cal, day)
     llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at),
                                         _reply("Thanks."),
+                                        _reply("Good.", "Sam Gooyan", day, at),
                                         _reply("Great.", "Sam Gooyan", day, at, readback="yes")]}
-    vad["probs"] = SPEECH_THEN_QUIET * 3
-    stt.kwargs = {"final_on_finalize": ["Sam Gooyan.", "N g u y e n.", "Yes."]}
-    done = _turns(client, 3)
-    assert done[2]["text"] == readback_line("Sam Nguyen", day, at)
-    assert done[3]["text"] == booked_line(day, at)
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan.", "N g u y e n.", "Yes.", "Yes."]}
+    done = _turns(client, 4)
+    assert done[2]["text"] == letters_line("Nguyen")
+    assert done[3]["text"] == readback_line("Sam Nguyen", day, at)
+    assert done[4]["text"] == booked_line(day, at)
     assert _bookings(cal, day) == sorted(before + [(at, "Sam Nguyen")])
 
 
@@ -2439,13 +2447,13 @@ def test_the_model_repeating_the_heard_name_keeps_the_spelling(client, cal, stt,
 def test_a_new_name_at_the_read_back_is_spelled_again(client, cal, stt, vad, llm):
     day, at = _free_slot(cal)
     llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at),
-                                        _reply("Thanks."),
+                                        _reply("Thanks."), _reply("Good."),
                                         _reply("Okay.", "Priya Shah", day, at, readback="no")]}
-    vad["probs"] = SPEECH_THEN_QUIET * 3
-    stt.kwargs = {"final_on_finalize": ["Sam Gooyan.", "N g u y e n.", "No, it's for Priya Shah."]}
-    done = _turns(client, 3)
-    assert done[2]["text"] == readback_line("Sam Nguyen", day, at)
-    assert done[3]["text"] == spell_line("Priya Shah")
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan.", "N g u y e n.", "Yes.", "No, it's for Priya Shah."]}
+    done = _turns(client, 4)
+    assert done[3]["text"] == readback_line("Sam Nguyen", day, at)
+    assert done[4]["text"] == spell_line("Priya Shah")
 
 
 @pytest.mark.settings(**D36)
@@ -2466,12 +2474,14 @@ def test_spelling_is_not_asked_for_a_taken_slot(client, cal, stt, vad, llm):
 def test_spelling_works_with_the_hidden_early_reply(client, cal, stt, vad, llm):
     # D-015 is on in the app: the state changes only once a reply is adopted.
     day, at = _free_slot(cal)
-    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at), _reply("Thanks.")]}
-    vad["probs"] = SPEECH_THEN_QUIET * 2
-    stt.kwargs = {"final_on_finalize": ["Sam Gooyan, that day.", "N g u y e n."]}
-    done = _turns(client, 2)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at), _reply("Thanks."),
+                                        _reply("Good.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan, that day.", "N g u y e n.", "Yes."]}
+    done = _turns(client, 3)
     assert done[1]["text"] == spell_line("Sam Gooyan")
-    assert done[2]["text"] == readback_line("Sam Nguyen", day, at)
+    assert done[2]["text"] == letters_line("Nguyen")
+    assert done[3]["text"] == readback_line("Sam Nguyen", day, at)
 
 
 
@@ -2521,3 +2531,48 @@ def test_an_open_day_after_a_closed_one_is_kept(client, stt, vad, llm, monkeypat
     assert "turn 1 day_unbookable=closed" in caplog.text
     assert "turn 2 day_unbookable" not in caplog.text
     assert "turn 2 facts ok; date_by=model; time_by=none; known name=False date=True" in caplog.text
+
+
+
+# --- D-038: a spelling that changes the heard name is said back first ---
+
+@pytest.mark.settings(**D36)
+def test_a_spelling_that_matches_is_not_said_back(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Jordan Lee", day, at), _reply("Thanks.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Jordan Lee.", "LEE."]}   # "L, double E" as Deepgram writes it
+    done = _turns(client, 2)
+    assert done[2]["text"] == readback_line("Jordan Lee", day, at)
+    assert "turn 2 spelled=yes letters=3" in caplog.text and "said back" not in caplog.text
+
+
+@pytest.mark.settings(**D36, max_recording_seconds=10)   # five turns of audio
+def test_no_to_misheard_letters_asks_again_and_never_books_them(client, cal, stt, vad, llm, caplog):
+    # Deepgram heard "L, E, E" as "LEP" (D-038 check): the caller says no.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Jordan Lee", day, at)] + [_reply("Ok.")] * 4}
+    vad["probs"] = SPEECH_THEN_QUIET * 5
+    stt.kwargs = {"final_on_finalize": ["Jordan Lee.", "LEP.", "No.", "LAA.", "No, that's wrong."]}
+    done = _turns(client, 5)
+    assert done[2]["text"] == letters_line("Lep")
+    assert done[3]["text"] == spell_line("Jordan Lee", again=True)
+    assert done[4]["text"] == letters_line("Laa")
+    assert done[5]["text"] == readback_line("Jordan Lee", day, at)   # the heard name kept
+    assert "turn 3 spelling confirmed=again" in caplog.text
+    assert "turn 5 spelling confirmed=unclear" in caplog.text
+
+
+@pytest.mark.settings(**D36)
+def test_the_models_name_at_the_confirm_turn_is_not_taken(client, cal, stt, vad, llm):
+    # In the turn answering "I have N, G, U, Y, E, N", code owns the name: the
+    # model's own version (here a garbled one) never replaces the spelling.
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at), _reply("Thanks."),
+                                        _reply("Good.", "Sam N G U Y E N")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan.", "N g u y e n.", "Yes."]}
+    done = _turns(client, 3)
+    assert done[3]["text"] == readback_line("Sam Nguyen", day, at)

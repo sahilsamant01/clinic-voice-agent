@@ -106,8 +106,14 @@ def spell_line(name: str, again: bool = False) -> str:
     """D-036: code asks for the spelling; the surname, or the whole name if one word."""
     which = "your surname" if len(name.split()) > 1 else "your name"
     if again:
-        return f"Sorry, I didn't catch that. Could you spell {which} one letter at a time?"
+        return (f"Sorry, I didn't catch that. Could you spell {which} one letter at a time? "
+                "For a double letter you can say double, like double E.")  # D-038
     return f"Thanks. Could you spell {which} for me, letter by letter?"
+
+
+def letters_line(word: str) -> str:
+    """D-038: the spelled surname said back letter by letter."""
+    return f"I have {', '.join(word.upper())}. Is that right?"
 
 
 def booked_line(day, at) -> str:

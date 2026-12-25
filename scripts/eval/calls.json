@@ -1,5 +1,5 @@
 {
-  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain. Booking calls spell the surname after giving the name (D-036).",
+  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain. Booking calls spell the surname after giving the name (D-036); change-mind says \"double E\" as callers often do (D-038).",
   "gap_ms": 1200,
   "pause_between_calls_s": 30,
   "calls": [
@@ -17,7 +17,7 @@
       {"say": "Actually, make it Tuesday instead.", "interrupt_after_ms": 800},
       {"say": "In the afternoon, maybe two thirty."},
       {"say": "It's Jordan Lee."},
-      {"say": "L E E."},
+      {"say": "L, double E."},
       {"say": "Yes, that's right."}
     ]},
     {"name": "cancel", "voice": "Moira", "expect": {"name": "Sam Nguyen", "day": "Friday", "time": "09:00", "booked": false, "said": "call you back"}, "turns": [

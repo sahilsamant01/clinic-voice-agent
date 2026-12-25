@@ -193,7 +193,13 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    D-037: a closed (or too far) day is not a known day: the note asks
    for another day with the next free times, and the session clears it.
    Replay of the stuck turn: 1/5 -> 5/5 moved to Monday 9 am. 593 tests.
-   NEXT: doubled letters ("L ye"), then another full run before quoting
+   D-038: streaming check (16 clips): "double S" comes back as ROSS (now
+   read as a spelling); E is often misheard (LEP, LAA), so a spelling
+   that changes the heard name is said back ("I have N, G, U, Y, E, N.
+   Is that right?") and needs a clear yes. change-mind says "L, double
+   E.". 605 tests pass.
+   NEXT: a full scripted run with D-036 to D-038 (paid, ask first; lid
+   open; Groq's 100 a day must have room: ~45 requests) before quoting
    numbers again.
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).

@@ -67,7 +67,7 @@ from clinic_voice.facts import Facts, plain_messages, read_reply
 from clinic_voice.notes import clinic_note
 from clinic_voice.prompts import (
     ASK_AGAIN, BUSY_GOODBYE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, ONE_PER_CALL,
-    RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, readback_line, spell_line, system_prompt,
+    RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, letters_line, readback_line, spell_line, system_prompt,
 )
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
@@ -842,6 +842,10 @@ class CallSession:
                 return None
         if (now_details and now_details != b.declined and b.last_check == "free"
                 and sayable_name(b.name)):
+            if b.candidate and self.settings.spell_names:
+                # D-038: the spelling changes the heard name: say it back first.
+                log.info("turn %d letters said back", number)
+                return letters_line(b.candidate.split()[-1])
             if b.spelled is None and self.settings.spell_names:
                 # D-036: a name can sound right and be spelled wrong; the
                 # read-back can't catch that, so ask for the letters first.
@@ -897,7 +901,12 @@ class CallSession:
             if at := time_from_words(caller_text, time_asked(self.booking)):
                 facts, time_by = replaced(facts, time=at), "code"
                 self.code_times += 1
-        if self.booking.spelling_answered():
+        if self.booking.confirming():
+            # D-038: the answer to the letters said back; code owns the name.
+            facts = replaced(facts, name=None)
+            result = self.booking.take_confirmation(caller_text)
+            log.info("turn %d spelling confirmed=%s", number, result)
+        elif self.booking.spelling_answered():
             # D-036: this turn answers our "spell it" question. Code owns the
             # name here: the model's version of spoken letters is not taken.
             letters = letters_from_words(caller_text)
