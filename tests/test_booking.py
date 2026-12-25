@@ -36,7 +36,7 @@ def test_summary_has_no_words():
     assert "Jordan" not in str(summary)
     assert summary == {"name": True, "date": True, "time": False, "check": None,
                        "facts": {"ok": 1, "missing": 1, "invalid": 0}, "booked": False,
-                       "callback": False}
+                       "callback": False, "spelled": None}
 
 
 def test_system_prompt_lists_days_to_copy_and_asks_for_json():
@@ -298,3 +298,94 @@ def test_time_from_words_reads_a_clear_time(text, asked, expected):
 ])
 def test_time_from_words_leaves_unclear_words_to_the_model(text, asked):
     assert time_from_words(text, asked) is None
+
+
+# D-036: the caller spells their surname; code reads the letters.
+
+from clinic_voice.booking import letters_from_words, spelled_name  # noqa: E402
+
+
+@pytest.mark.parametrize("text, want", [
+    ("N g u y e n.", "nguyen"),            # Deepgram's form (step 1 check, 19/19)
+    ("S h a h.", "shah"),
+    ("It's s h a h.", "shah"),             # words around the letters are fine
+    ("Chen, c h e n.", "chen"),            # the name said, then spelled
+    ("N-G-U-Y-E-N", "nguyen"),
+    ("N, G, U, Y, E, N.", "nguyen"),
+    ("T a y l o r please", "taylor"),
+    ("Sure. L e e.", "lee"),
+])
+def test_letters_from_words_reads_one_spelled_word(text, want):
+    assert letters_from_words(text) == want
+
+
+@pytest.mark.parametrize("text", [
+    "",
+    "Nguyen.",                 # said, not spelled
+    "It's Shah, I said.",
+    "I",                       # one letter is not a spelling
+    "S h a h, and P r i y a",  # two spellings: which one?
+    "Yes.",
+    "x " * 31,                 # far too long for a name
+])
+def test_letters_from_words_leaves_unclear_words_alone(text):
+    assert letters_from_words(text) is None
+
+
+def test_letters_from_words_ignores_digits():
+    assert letters_from_words("N g u y e n 2") == "nguyen"
+
+
+@pytest.mark.parametrize("name, letters, want", [
+    ("Sam Gooyan", "nguyen", "Sam Nguyen"),     # the surname replaced
+    ("Priyasha", "priyashah", "Priyashah"),     # one word: asked to spell it all
+    ("Chris", "chris", "Chris"),
+    ("Li Chen", "chen", "Li Chen"),             # same letters: heard spelling kept
+    ("Alex mcdonald", "mcdonald", "Alex mcdonald"),
+    ("Jordan Lee", "LEE", "Jordan Lee"),
+    ("Mary Ann Smyth", "smith", "Mary Ann Smith"),
+])
+def test_spelled_name_replaces_only_the_last_word(name, letters, want):
+    assert spelled_name(name, letters) == want
+
+
+def test_spelling_state_takes_the_letters_then_ignores_the_old_name():
+    s = BookingState()
+    s.merge(Facts(name="Sam Gooyan"))
+    s.spell_asked = 1
+    assert s.spelling_answered()
+    assert s.take_spelling("nguyen") == "yes" and s.name == "Sam Nguyen"
+    assert not s.spelling_answered()
+    s.merge(Facts(name="Sam Gooyan"))   # the model repeats what it heard
+    assert s.name == "Sam Nguyen" and s.spelled == "yes"
+    s.merge(Facts(name="sam nguyen"))   # the same name in other capitals: no reset
+    assert s.spelled == "yes"
+
+
+def test_a_new_name_after_spelling_is_spelled_again():
+    s = BookingState()
+    s.merge(Facts(name="Sam Gooyan"))
+    s.spell_asked = 1
+    s.take_spelling("nguyen")
+    s.merge(Facts(name="Priya Shah"))
+    assert s.name == "Priya Shah"
+    assert (s.spelled, s.spell_asked, s.name_heard) == (None, 0, None)
+
+
+def test_unclear_spelling_is_asked_once_more_then_given_up():
+    s = BookingState()
+    s.merge(Facts(name="Sam Gooyan"))
+    s.spell_asked = 1
+    assert s.take_spelling(None) == "again" and s.spelled is None
+    s.spell_asked = 2
+    assert s.take_spelling(None) == "unclear"
+    assert s.name == "Sam Gooyan" and not s.spelling_answered()
+
+
+def test_spell_lines_ask_for_the_surname_or_the_name_and_differ_when_asked_again():
+    from clinic_voice.prompts import spell_line
+    assert spell_line("Sam Gooyan") == "Thanks. Could you spell your surname for me, letter by letter?"
+    assert spell_line("Chris") == "Thanks. Could you spell your name for me, letter by letter?"
+    assert spell_line("Sam Gooyan", again=True) == (
+        "Sorry, I didn't catch that. Could you spell your surname one letter at a time?")
+    assert "Gooyan" not in spell_line("Sam Gooyan")  # the heard name is not said back

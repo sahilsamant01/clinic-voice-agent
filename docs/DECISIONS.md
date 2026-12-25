@@ -1754,3 +1754,58 @@ scripted run.
 reply waited past 0.9 s (slowest wait 848 ms over 37 replies; queue p95
 240 ms). So the retry is still untested against a real stuck reply; it
 cost nothing when not needed.
+
+## D-036 Ask the caller to spell their surname (2026-12-25)
+
+**Problem.** Deepgram mishears unusual names: "Sam Gooyan" for Sam Nguyen,
+"Priyasha" for Priya Shah, "Li Chen" for Lee Chen. The read-back can't
+catch it: "Sam Gooyan" spoken aloud sounds like Nguyen, so the caller
+says yes. D-030 showed Deepgram's confidence can't pick out the doubtful
+names (wrong "Priyasha" 0.94, right "Lee Chen" 0.74).
+
+**Decision.** Once the day, time and name are known and the slot is
+free, code asks "Thanks. Could you spell your surname for me, letter by
+letter?" ("your name" for a one-word name) instead of reading back. The
+next turn, code reads the letters from the caller's own words and puts
+them in place of the last word of the name; the model's version of that
+turn's name is not taken. Unclear letters: asked once more ("...one
+letter at a time?"), then the heard name is kept and read back: spelling
+never blocks a booking. Same letters as heard keep the heard capitals
+(McDonald). After spelling, the model repeating the heard name is
+ignored; a different name (a correction at the read-back) is spelled
+again. Setting spell_names (default on). Logs say "spelling asked",
+spelled=yes/again/unclear and the number of letters, never the letters.
+
+**Checked first (step 1, 2026-12-25).** 19 clips of spelled surnames in
+six macOS voices, sent to Deepgram pre-recorded with the app's settings
+(Nova-3, smart format, Australian endpoint; 46 s of audio, ~0.3 cents):
+19/19 came back as single-letter words ("N g u y e n.", "It's s h a h.",
+"Chen, c h e n."), never joined into a word. So code reads the one run of
+single letters (at least 2, at most 30) and ignores the words around it.
+
+**Rejected.** Deepgram keyterms (paid, and a new caller's name can't be
+known in advance). Spelling only when Deepgram is unsure (D-030: its
+confidence doesn't separate right from wrong names). The model reading
+the letters (code is predictable here, as for days and times, D-023 and
+D-034). Spelling the name back in every read-back (long; the caller just
+said the letters).
+
+**Limits.** One more turn per booking (about 5 s). Clear synthetic voices
+only so far: real callers blur letters that sound alike (M/N, B/D/P); "M
+for Mike" is not handled. In a live call a slow speller's pauses may split
+the letters over two turns, and code would take the first part: to be
+seen in the scripted run before adding anything. A one-word name heard
+for two words ("Priyasha") becomes one spelled word ("Priyashah").
+
+**Checked (2026-12-25).** 34 new tests (the letter reader on Deepgram's
+forms and on unclear words, the surname replaced and the heard capitals
+kept, the state ignoring the stale name and re-spelling a new one,
+giving up after two tries, the lines' wording, whole calls: spelled and
+booked, asked again then read back, a one-word name, the model repeating
+the heard name, a new name at the read-back, no spelling for a taken
+slot, with the hidden early reply on). The D-025 read-back tests run
+with spelling off, as they test the read-back alone. A breakage check of
+16 deliberate faults: 15 caught at first; the missed one (the ask-again
+wording) now has its own test, and is caught. 586 tests pass. Not yet
+checked in a scripted run: the scripted calls need a spelling line first
+(step 3).

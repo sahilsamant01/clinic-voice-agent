@@ -76,6 +76,8 @@ class Settings(BaseSettings):
     llm_timeout_s: float = Field(default=3.0, gt=0)
     # D-035: no reply text this long after sending -> send it once more (0: off).
     llm_first_text_s: float = Field(default=0.9, ge=0)
+    # D-036: ask the caller to spell their surname before the read-back.
+    spell_names: bool = True
     llm_history_turns: int = Field(default=10, gt=0)
     # Spoken replies (D-010). Australian voices: aura-2-theia-en, aura-2-hyperion-en.
     tts_url: str = "wss://api.au.deepgram.com/v1/speak"   # Australian endpoint (D-031)

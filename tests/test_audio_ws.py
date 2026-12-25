@@ -1888,9 +1888,10 @@ def test_the_prompt_takes_a_free_time_and_never_repeats():
 
 # --- D-025: read-back and booking in code ---
 
-from clinic_voice.prompts import ASK_AGAIN, JUST_TAKEN, ONE_PER_CALL, booked_line, readback_line  # noqa: E402
+from clinic_voice.prompts import ASK_AGAIN, JUST_TAKEN, ONE_PER_CALL, booked_line, readback_line, spell_line  # noqa: E402
 
-B4 = dict(llm_json_reply=True, speculative_start=False)
+# D-036's spelling step is off here: these tests are about the read-back.
+B4 = dict(llm_json_reply=True, speculative_start=False, spell_names=False)
 
 
 def _reply(answer, name=None, day=None, at=None, readback=None):
@@ -2354,3 +2355,112 @@ def test_todays_weekday_while_today_is_open_asks_which(client, stt, vad, llm, mo
     assert "turn 1 facts ok; date_by=none; time_by=none; known name=False date=False" in caplog.text
     [request] = llm["made"][0].calls
     assert "Ask whether they mean today, Thursday 17 December, or Thursday 24 December." in request[-1]["content"]
+
+
+# D-036: code asks for the surname's spelling before the read-back.
+
+D36 = dict(llm_json_reply=True, speculative_start=False)  # spell_names on (the default)
+
+
+@pytest.mark.settings(**D36, eval_state_path="EVAL_TMP")
+def test_spelled_surname_replaces_the_heard_one_and_is_booked(client, cal, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    before = _bookings(cal, day)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priya Sha", day, at),
+                                        # the model's own go at the letters is not taken
+                                        _reply("Thanks.", "S H A H"),
+                                        _reply("Great.", readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Priya Sha, that day at that time.", "S h a h.", "Yes please."]}
+    done = _turns(client, 3)
+    assert done[1]["text"] == spell_line("Priya Sha") and done[1]["by"] == "code"
+    assert "surname" in done[1]["text"]
+    assert done[2]["text"] == readback_line("Priya Shah", day, at) and done[2]["by"] == "code"
+    assert done[3]["text"] == booked_line(day, at)
+    assert _bookings(cal, day) == sorted(before + [(at, "Priya Shah")])
+    assert "turn 1 spelling asked (1)" in caplog.text and "turn 2 spelled=yes letters=4" in caplog.text
+    assert "Priya" not in caplog.text and "S h a h" not in caplog.text  # no words in logs
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["spelled"] == "yes" and row["booked_slot"]["name"] == "Priya Shah"
+
+
+@pytest.mark.settings(**D36)
+def test_unclear_spelling_is_asked_again_then_the_heard_name_is_read_back(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at),
+                                        _reply("Okay."), _reply("Okay.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan, that day.", "Gooyan.", "Like it sounds."]}
+    done = _turns(client, 3)
+    assert done[1]["text"] == spell_line("Sam Gooyan")
+    assert done[2]["text"] == spell_line("Sam Gooyan", again=True) and done[2]["by"] == "code"
+    assert done[3]["text"] == readback_line("Sam Gooyan", day, at)  # never blocks the booking
+    assert "turn 2 spelled=again letters=0" in caplog.text
+    assert "turn 3 spelled=unclear letters=0" in caplog.text
+
+
+@pytest.mark.settings(**D36)
+def test_a_one_word_name_is_spelled_whole(client, cal, stt, vad, llm):
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priyasha", day, at), _reply("Thanks.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Priyasha.", "P r i y a s h a h."]}
+    done = _turns(client, 2)
+    assert done[1]["text"] == spell_line("Priyasha") and "your name" in done[1]["text"]
+    assert done[2]["text"] == readback_line("Priyashah", day, at)
+
+
+@pytest.mark.settings(**D36)
+def test_the_model_repeating_the_heard_name_keeps_the_spelling(client, cal, stt, vad, llm):
+    day, at = _free_slot(cal)
+    before = _bookings(cal, day)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at),
+                                        _reply("Thanks."),
+                                        _reply("Great.", "Sam Gooyan", day, at, readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan.", "N g u y e n.", "Yes."]}
+    done = _turns(client, 3)
+    assert done[2]["text"] == readback_line("Sam Nguyen", day, at)
+    assert done[3]["text"] == booked_line(day, at)
+    assert _bookings(cal, day) == sorted(before + [(at, "Sam Nguyen")])
+
+
+@pytest.mark.settings(**D36)
+def test_a_new_name_at_the_read_back_is_spelled_again(client, cal, stt, vad, llm):
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at),
+                                        _reply("Thanks."),
+                                        _reply("Okay.", "Priya Shah", day, at, readback="no")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan.", "N g u y e n.", "No, it's for Priya Shah."]}
+    done = _turns(client, 3)
+    assert done[2]["text"] == readback_line("Sam Nguyen", day, at)
+    assert done[3]["text"] == spell_line("Priya Shah")
+
+
+@pytest.mark.settings(**D36)
+def test_spelling_is_not_asked_for_a_taken_slot(client, cal, stt, vad, llm):
+    from datetime import datetime
+    from clinic_voice.appointments import TZ
+    from clinic_voice.booking import clinic_now
+    day, at = _free_slot(cal)
+    cal.book(datetime.combine(day, at, tzinfo=TZ), "Someone Else", clinic_now())
+    llm["kwargs"] = {"pieces_by_call": [_reply("That time is taken.", "Sam Gooyan", day, at)]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan, that day."]}
+    done = _turns(client, 1)
+    assert done[1]["text"] == "That time is taken." and "by" not in done[1]
+
+
+@pytest.mark.settings(llm_json_reply=True, speculative_start=True)
+def test_spelling_works_with_the_hidden_early_reply(client, cal, stt, vad, llm):
+    # D-015 is on in the app: the state changes only once a reply is adopted.
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at), _reply("Thanks.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan, that day.", "N g u y e n."]}
+    done = _turns(client, 2)
+    assert done[1]["text"] == spell_line("Sam Gooyan")
+    assert done[2]["text"] == readback_line("Sam Nguyen", day, at)

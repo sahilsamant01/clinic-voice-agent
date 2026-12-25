@@ -60,14 +60,14 @@ from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError, groq_summary, groq_times
 from clinic_voice.pauses import PauseCapper
 from clinic_voice.appointments import TZ, Appointments, Refused
-from clinic_voice.booking import (BookingState, clinic_now, day_from_words, is_no, is_yes, name_confidence,
+from clinic_voice.booking import (BookingState, clinic_now, day_from_words, is_no, is_yes, letters_from_words, name_confidence,
                                   time_asked, time_from_words,
                                   offered_days, sayable_name)
 from clinic_voice.facts import Facts, plain_messages, read_reply
 from clinic_voice.notes import clinic_note
 from clinic_voice.prompts import (
     ASK_AGAIN, BUSY_GOODBYE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, ONE_PER_CALL,
-    RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, readback_line, system_prompt,
+    RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, readback_line, spell_line, system_prompt,
 )
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
@@ -413,6 +413,7 @@ class CallSession:
                "time": b.time.strftime("%H:%M") if b.time else None,
                "check": b.last_check, "facts": b.facts, "booked": b.booked is not None,
                "name_conf": self.name_conf,  # D-030
+               "spelled": b.spelled,  # D-036
                "groq_times": self.groq_times,  # D-033: ms only
                "slow_retries": self.llm.slow_retries,  # D-035
                # D-026: what code actually booked (the details may change after)
@@ -841,6 +842,12 @@ class CallSession:
                 return None
         if (now_details and now_details != b.declined and b.last_check == "free"
                 and sayable_name(b.name)):
+            if b.spelled is None and self.settings.spell_names:
+                # D-036: a name can sound right and be spelled wrong; the
+                # read-back can't catch that, so ask for the letters first.
+                b.spell_asked += 1
+                log.info("turn %d spelling asked (%d)", number, b.spell_asked)
+                return spell_line(b.name, again=b.spell_asked > 1)
             b.pending, b.asked_again = now_details, False
             log.info("turn %d readback", number)
             return readback_line(*now_details)
@@ -890,6 +897,13 @@ class CallSession:
             if at := time_from_words(caller_text, time_asked(self.booking)):
                 facts, time_by = replaced(facts, time=at), "code"
                 self.code_times += 1
+        if self.booking.spelling_answered():
+            # D-036: this turn answers our "spell it" question. Code owns the
+            # name here: the model's version of spoken letters is not taken.
+            letters = letters_from_words(caller_text)
+            facts = replaced(facts, name=None)
+            result = self.booking.take_spelling(letters)
+            log.info("turn %d spelled=%s letters=%d", number, result, len(letters or ""))
         name_before = self.booking.name
         self.booking.merge(facts)
         if self.booking.name is not None and self.booking.name != name_before:

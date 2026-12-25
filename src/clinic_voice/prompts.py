@@ -102,6 +102,14 @@ def readback_line(name: str, day, at) -> str:
     return f"Just to check: {name}, {spoken_day(day)} at {spoken_time(at)}. Shall I book that?"
 
 
+def spell_line(name: str, again: bool = False) -> str:
+    """D-036: code asks for the spelling; the surname, or the whole name if one word."""
+    which = "your surname" if len(name.split()) > 1 else "your name"
+    if again:
+        return f"Sorry, I didn't catch that. Could you spell {which} one letter at a time?"
+    return f"Thanks. Could you spell {which} for me, letter by letter?"
+
+
 def booked_line(day, at) -> str:
     from clinic_voice.notes import spoken_day, spoken_time
     return f"You're booked for {spoken_day(day)} at {spoken_time(at)}. See you then."

@@ -161,6 +161,38 @@ def sayable_name(name: str | None) -> bool:
     return all(ch.isalpha() or ch in " -'" for ch in name)
 
 
+MAX_SPELLED = 30  # longer is not a name
+
+
+def letters_from_words(text: str) -> str | None:
+    """D-036: the one word the caller spelled letter by letter, lowercase,
+    or None. Deepgram writes spelled letters as single-letter words ("N g u
+    y e n."); words around them are fine. None when nothing was spelled,
+    when two words were (which one?), or when it is too long for a name."""
+    runs, run = [], []
+    for token in re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text):
+        if len(token) == 1:
+            run.append(token)
+            continue
+        if len(run) >= 2:
+            runs.append(run)
+        run = []
+    if len(run) >= 2:
+        runs.append(run)
+    if len(runs) != 1 or len(runs[0]) > MAX_SPELLED:
+        return None
+    return "".join(runs[0]).lower()
+
+
+def spelled_name(name: str, letters: str) -> str:
+    """D-036: the name with its last word as the caller spelled it. The
+    same letters keep the heard word (and its capitals, as in McDonald)."""
+    words = name.split()
+    if words[-1].casefold() != letters.casefold():
+        words[-1] = letters.capitalize()
+    return " ".join(words)
+
+
 def offered_days(today: date) -> list[date]:
     return [today + timedelta(days=d) for d in range(DAYS_OFFERED + 1)]
 
@@ -176,16 +208,43 @@ class BookingState:
     declined: tuple | None = None   # D-025: details the caller said no to: not read back again
     asked_again: bool = False       # D-025: the "yes or no?" was already asked once
     callback: bool = False          # D-028: the call-back line was given: no booking this call
+    spelled: str | None = None      # D-036: None (not yet), "yes", or "unclear" (gave up)
+    spell_asked: int = 0            # D-036: times code asked for the spelling
+    name_heard: str | None = None   # D-036: the name before spelling; the model may repeat it
     facts: dict = field(default_factory=lambda: {"ok": 0, "missing": 0, "invalid": 0})
 
     def merge(self, f: Facts) -> None:
         """Latest wins; a field the line left out (null) keeps what we have."""
-        if f.name is not None:
+        if f.name is not None and not self._stale(f.name):
+            if self.spelled is not None and f.name.casefold() != (self.name or "").casefold():
+                # D-036: a different name after spelling: spell the new one.
+                self.spelled, self.spell_asked, self.name_heard = None, 0, None
             self.name = f.name
         if f.date is not None:
             self.date = f.date
         if f.time is not None:
             self.time = f.time
+
+    def _stale(self, name: str) -> bool:
+        """D-036: the model repeating the name as heard before it was spelled."""
+        return (self.spelled == "yes" and self.name_heard is not None
+                and name.casefold() == self.name_heard.casefold())
+
+    def spelling_answered(self) -> bool:
+        """D-036: code asked for the spelling and is waiting for it."""
+        return self.spell_asked > 0 and self.spelled is None
+
+    def take_spelling(self, letters: str | None) -> str:
+        """D-036: apply the caller's letters. Returns "yes", "again" (ask
+        once more) or "unclear" (asked twice: keep the heard name)."""
+        if letters and self.name:
+            self.name_heard, self.name = self.name, spelled_name(self.name, letters)
+            self.spelled = "yes"
+        elif self.spell_asked >= 2:
+            self.spelled = "unclear"
+        else:
+            return "again"
+        return self.spelled
 
     def count(self, status: str) -> None:
         self.facts[status] += 1
@@ -212,7 +271,7 @@ class BookingState:
         """For logs: which details are known, never what they are."""
         return {"name": self.name is not None, "date": self.date is not None,
                 "time": self.time is not None, "check": self.last_check, "facts": dict(self.facts),
-                "booked": self.booked is not None, "callback": self.callback}
+                "booked": self.booked is not None, "callback": self.callback, "spelled": self.spelled}
 
 
 def name_confidence(name: str | None, heard: list[tuple[str, float]]) -> float | None:

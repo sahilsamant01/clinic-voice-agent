@@ -178,9 +178,13 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    p50 920 / p95 1196 ms (PASS by 4 ms). 0 slow retries (slowest wait
    848 ms): D-035 not yet seen working. Two clean runs: 7/7 booked, 0
    wrong (12-21 before D-034, 12-25 after). Keep the lid OPEN during runs.
-   NEXT: update the README's numbers (two clean runs, p95 1196 ms with
-   dates). Then name spelling (Sam Gooyan, Priyasha): spell-it step
-   (free) or keyterms (paid).
+   README updated with both runs' numbers. D-036 built: after day, time
+   and name, code asks the caller to spell the surname and reads the
+   letters itself (Deepgram check 19/19 as single letters); spell_names
+   setting. 586 tests pass.
+   NEXT: D-036 step 3: add a spelling line to the scripted booking calls
+   (new audio, free), then a scripted run (paid, ask first) to see names
+   in bookings and whether slow spelling splits over two turns.
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).
