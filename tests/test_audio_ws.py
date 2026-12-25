@@ -1691,9 +1691,9 @@ def _blank_date_reply():
 
 
 @pytest.mark.settings(speculative_start=False)
-def test_code_fills_the_day_the_model_left_blank(client, stt, vad, llm, caplog):
-    from clinic_voice.booking import clinic_now
+def test_code_fills_the_day_the_model_left_blank(client, stt, vad, llm, caplog, monkeypatch):
     caplog.set_level(logging.INFO, logger="clinic_voice")
+    _wednesday_morning(monkeypatch)  # tomorrow is open (D-037 clears a closed day)
     llm["kwargs"] = {"pieces": _blank_date_reply()}
     vad["probs"] = SPEECH_THEN_QUIET
     stt.kwargs = {"final_on_finalize": "Tomorrow please."}
@@ -1716,15 +1716,14 @@ def test_the_models_date_wins_over_the_callers_day_word(client, stt, vad, llm, t
 
 
 @pytest.mark.settings(speculative_start=False, eval_state_path="EVAL_TMP")
-def test_code_filled_day_is_the_one_kept(client, stt, vad, llm, tmp_path):
-    from datetime import timedelta
-    from clinic_voice.booking import clinic_now
+def test_code_filled_day_is_the_one_kept(client, stt, vad, llm, tmp_path, monkeypatch):
+    _wednesday_morning(monkeypatch)
     llm["kwargs"] = {"pieces": _blank_date_reply()}
     vad["probs"] = SPEECH_THEN_QUIET
     stt.kwargs = {"final_on_finalize": "Tomorrow please."}
     one_turn_call(client)
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
-    assert row["date"] == (clinic_now().date() + timedelta(days=1)).isoformat()
+    assert row["date"] == "2026-12-17"
 
 
 @pytest.mark.settings(speculative_start=False)
@@ -1775,8 +1774,9 @@ def test_the_note_tells_the_model_the_callers_time_in_the_same_turn(client, stt,
 
 
 @pytest.mark.settings(speculative_start=False)
-def test_a_clear_time_with_the_day_is_filled_in_one_turn(client, stt, vad, llm, caplog):
+def test_a_clear_time_with_the_day_is_filled_in_one_turn(client, stt, vad, llm, caplog, monkeypatch):
     caplog.set_level(logging.INFO, logger="clinic_voice")
+    _wednesday_morning(monkeypatch)
     llm["kwargs"] = {"pieces": _blank_date_reply()}
     vad["probs"] = SPEECH_THEN_QUIET
     stt.kwargs = {"final_on_finalize": "Tomorrow at nine."}
@@ -2322,6 +2322,14 @@ def test_a_failed_reply_also_drops_the_waiting_read_back(client, cal, stt, vad, 
     assert "turn 2 readback dropped: no details" in caplog.text
 
 
+def _wednesday_morning(monkeypatch):
+    """A fixed Wednesday, 8 am: "tomorrow" is an open Thursday whatever today is."""
+    from datetime import datetime
+    from clinic_voice.appointments import TZ
+    monkeypatch.setattr("clinic_voice.session.clinic_now",
+                        lambda: datetime(2026, 12, 16, 8, 0, tzinfo=TZ))
+
+
 # --- D-032: today's weekday said today ---
 
 def _thursday_at(monkeypatch, hour, minute=0):
@@ -2464,3 +2472,52 @@ def test_spelling_works_with_the_hidden_early_reply(client, cal, stt, vad, llm):
     done = _turns(client, 2)
     assert done[1]["text"] == spell_line("Sam Gooyan")
     assert done[2]["text"] == readback_line("Sam Nguyen", day, at)
+
+
+
+# --- D-037: a day the clinic can't book is not a known day ---
+
+from datetime import date  # noqa: E402
+
+def _friday_evening(monkeypatch):
+    from datetime import datetime
+    from clinic_voice.appointments import TZ
+    monkeypatch.setattr("clinic_voice.session.clinic_now",
+                        lambda: datetime(2026, 12, 18, 17, 5, tzinfo=TZ))
+
+
+@pytest.mark.settings(clinic_note=True, speculative_start=False, eval_state_path="EVAL_TMP")
+def test_a_closed_tomorrow_is_cleared_and_the_note_asks_for_a_day(client, stt, vad, llm, monkeypatch,
+                                                                  tmp_path, caplog):
+    # The short-answers call of 2026-12-25: "Tomorrow." on a Friday is a Saturday.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    _friday_evening(monkeypatch)
+    llm["kwargs"] = {"pieces_by_call": [_blank_date_reply(),
+                                        # the model then writes the Saturday itself
+                                        _reply("We are closed on Saturdays.", None, date(2026, 12, 19))]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Tomorrow.", "Nine."]}
+    _turns(client, 2)
+    assert "turn 1 day_unbookable=closed" in caplog.text and "turn 2 day_unbookable=closed" in caplog.text
+    first, second = llm["made"][0].calls
+    assert "the clinic is closed on Saturdays" in first[-1]["content"]
+    assert "- Ask next for: the day." in second[-1]["content"]
+    assert "Known: day" not in second[-1]["content"]
+    # Earlier replies in the history no longer carry the Saturday.
+    assert '"2026-12-19"' not in json.dumps(second[:-1])
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["date"] is None
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_an_open_day_after_a_closed_one_is_kept(client, stt, vad, llm, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    _friday_evening(monkeypatch)
+    llm["kwargs"] = {"pieces_by_call": [_reply("We are closed on Saturdays.", None, date(2026, 12, 19)),
+                                        _reply("Monday it is.", None, date(2026, 12, 21))]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Saturday please.", "Monday then."]}
+    _turns(client, 2)
+    assert "turn 1 day_unbookable=closed" in caplog.text
+    assert "turn 2 day_unbookable" not in caplog.text
+    assert "turn 2 facts ok; date_by=model; time_by=none; known name=False date=True" in caplog.text

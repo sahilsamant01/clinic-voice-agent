@@ -1852,3 +1852,52 @@ yet: reading a two-letter word as a doubled letter could misread real
 words, and giving change-mind pauses would hide the weakness. First
 audio over 41 turns p50 959 ms, p95 1288 ms (FAIL; longer calls, not
 strictly comparable).
+
+## D-037 A day the clinic can't book is not a known day (2026-12-25)
+
+**Problem.** In the D-036 run, short-answers said "Tomorrow." on a Friday
+(a Saturday) and the agent repeated "We are closed on Saturdays. Would you
+like to book for Monday the 28th of December instead?" four times. The
+note contradicted itself: "Known: day Saturday 26 December, time 9 am ...
+Still needed: name ... The clinic is closed on Saturdays ... Ask next
+for: the name." (after the letters: "Still needed: nothing"). It never
+asked for another day, and each earlier reply in the history carried
+Saturday as a known detail, so the model kept writing it.
+
+**Decision.** A day the clinic can't book at all (closed: a weekend; or
+past the calendar's 60 days) is not a known day. The note says "The
+caller asked for Saturday 26 December: the clinic is closed on
+Saturdays; open Monday to Friday, 9 am to 5 pm.", counts the day as
+still needed, asks for the day, and lists the next free days (as D-029
+does with no day known). The session clears such a day from what code
+knows each time the model or code (D-023) writes it, so the history's
+details stop carrying it. A time that has passed today is about the
+time, not the day: unchanged. Logs: day_unbookable=closed|too_far, never
+the day.
+
+**Rejected.** A prompt rule (the note already said "closed" and the
+model still looped). Code choosing Monday itself (the caller hadn't
+agreed). Ending the call or handing over (too strong for a day mix-up).
+
+**Limits.** Public holidays are not in the calendar (Christmas Day looks
+open). After a closed day, a bare time ("Nine.") is no longer read by
+code (D-034 needs a known day), so taking it as Monday is the model's
+job; the replay below did it 5/5.
+
+**Checked (2026-12-25).** 7 new tests and the closed-day note test
+rewritten (the day check: weekend closed,
+too far, today never a bad day; the note for a closed day from the state
+and from this turn's words, the stuck call's note, a day too far ahead,
+a bookable day still known; whole calls: a closed "tomorrow" cleared on
+both turns with the note asking for a day and the history free of
+Saturday, an open day after a closed one kept). Three D-023/D-034 tests
+used the real date with "tomorrow" (a Saturday today): they now run on a
+fixed Wednesday. A breakage check of 9 deliberate faults: 8 caught; the
+ninth (the session using the system clock instead of clinic_now) changes
+nothing reachable: a weekend is closed whatever the clock, and the model
+may only write days up to 14 ahead, inside the 60. 593 tests pass.
+Replay of the stuck turn ("Nine." after the Monday offer; that run's
+calendar; 5 tries each): today's code 1/5 moved to Monday 9 am (2 kept
+Saturday and asked for the name, 1 repeated the offer, 1 moved without
+the time); with D-037 5/5 wrote Monday 9 am and asked for the name. Not
+yet checked in a scripted run.

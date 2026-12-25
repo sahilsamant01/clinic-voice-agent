@@ -389,3 +389,16 @@ def test_spell_lines_ask_for_the_surname_or_the_name_and_differ_when_asked_again
     assert spell_line("Sam Gooyan", again=True) == (
         "Sorry, I didn't catch that. Could you spell your surname one letter at a time?")
     assert "Gooyan" not in spell_line("Sam Gooyan")  # the heard name is not said back
+
+
+# D-037: a day the clinic can't book at all.
+
+def test_day_reason_says_closed_or_too_far_and_none_for_open_days():
+    from datetime import datetime, timedelta
+    from clinic_voice.appointments import TZ, day_reason
+    now = datetime(2026, 12, 25, 17, 0, tzinfo=TZ)            # a Friday, after hours
+    assert day_reason(date(2026, 12, 26), now) == "closed"    # Saturday
+    assert day_reason(date(2026, 12, 27), now) == "closed"    # Sunday
+    assert day_reason(date(2026, 12, 28), now) is None        # Monday
+    assert day_reason(date(2026, 12, 25) + timedelta(days=63), now) == "too_far"
+    assert day_reason(date(2026, 12, 25), now) is None        # today: a time may pass, not the day

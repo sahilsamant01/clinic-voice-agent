@@ -7,7 +7,7 @@ from a date. A time is called free or taken only after code checked it.
 """
 from datetime import date, datetime, time, timedelta
 
-from clinic_voice.appointments import SLOT, Appointments, TZ
+from clinic_voice.appointments import SLOT, Appointments, TZ, day_reason
 from clinic_voice.booking import BookingState, day_from_words, sayable_name, time_asked, time_from_words, today_named
 
 NEXT_DAYS = 3        # with no day known: this many open days, first free run of morning and afternoon
@@ -76,6 +76,14 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
     # in this turn is used now rather than a turn late.
     today_free = appointments is None or bool(appointments.free_slots(today, now))
     day = day_from_words(caller_text, today, days, today_free) or state.date
+    # D-037: a day the clinic can't book is not a known day, or the note
+    # asks for the name while saying "closed" and the model repeats itself.
+    unbookable = None
+    if day and (why := day_reason(day, now)):
+        unbookable = f"- The caller asked for {spoken_day(day)}: " + (
+            f"the clinic is closed on {day:%A}s; open Monday to Friday, 9 am to 5 pm."
+            if why == "closed" else "that is too far ahead to book.")
+        day = None
     # D-034: a clear time in the caller's words is checked now, so the note
     # says "9 am ... is free" instead of the model offering a menu of times.
     when = time_from_words(caller_text, time_asked(state)) or state.time
@@ -90,6 +98,8 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
         f"- Known: {', '.join(known) or 'nothing yet'}. Name: {name_said}.",
         f"- Still needed: {', '.join(needed) or 'nothing'}.",
     ]
+    if unbookable:
+        lines.append(unbookable)
     if day is None and today.weekday() >= 5:
         lines.append(f"- The clinic is closed today ({today:%A}).")  # D-028
     if day is None and today_named(caller_text, today):
@@ -122,8 +132,6 @@ def _calendar_lines(day, when, days, appointments, now) -> list[str]:
         return [f"- Next free times: {'; '.join(found)}.",
                 "- These are the earliest free times. Later times and other days are free too. "
                 "Never say a day or time is unavailable unless the note says so."] if found else []
-    if day.weekday() >= 5:
-        return [f"- The clinic is closed on {day:%A}s; open Monday to Friday, 9 am to 5 pm."]
     out = []
     if when is not None:
         why = appointments.check(datetime.combine(day, when, tzinfo=TZ), now)

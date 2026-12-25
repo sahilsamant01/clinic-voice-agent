@@ -104,9 +104,41 @@ def test_day_only_lists_that_days_free_times(cal):
 
 
 def test_closed_day(cal):
+    # D-037: a closed day is not a known day; the note asks for another.
     n = note(BookingState(date=SAT, time=time(10, 0)), cal)
-    assert "The clinic is closed on Saturdays; open Monday to Friday, 9 am to 5 pm." in n
+    assert ("- The caller asked for Saturday 19 December: the clinic is closed on Saturdays; "
+            "open Monday to Friday, 9 am to 5 pm.") in n
+    assert "Known: time 10 am." in n and "Known: day" not in n
+    assert "Still needed: day, name." in n and "- Ask next for: the day." in n
+    assert "Next free times: Thursday 17 December:" in n   # real days to offer instead
     assert "is free" not in n and "Free start" not in n
+
+
+def test_closed_day_from_the_callers_words_this_turn(cal):
+    # "Saturday" said now: the same, before the model has written it.
+    n = note(BookingState(time=time(9, 0), name="Chris"), cal, "Saturday please.")
+    assert "The caller asked for Saturday 19 December: the clinic is closed on Saturdays" in n
+    assert "Still needed: day." in n and "- Ask next for: the day." in n
+    assert "Ask next for: nothing" not in n
+
+
+def test_the_stuck_call_from_the_25th_asks_for_a_day(cal):
+    # D-037: short-answers, logs/eval-d036.out: day Saturday, time 9 am, name given.
+    n = note(BookingState(name="Chris", date=SAT, time=time(9, 0)), cal, "C. H r I s.")
+    assert "Still needed: nothing" not in n and "- Ask next for: the day." in n
+
+
+def test_too_far_ahead_is_not_a_known_day(cal):
+    from datetime import timedelta
+    far = THU + timedelta(days=63)   # a Thursday past the calendar's 60 days
+    n = note(BookingState(date=far), cal)
+    assert f"- The caller asked for Thursday 18 February: that is too far ahead to book." in n
+    assert "Still needed: day, time, name." in n and "- Ask next for: the day." in n
+
+
+def test_a_bookable_day_is_still_known(cal):
+    n = note(BookingState(date=FRI), cal)
+    assert "Known: day Friday 18 December." in n and "The caller asked for" not in n
 
 
 def test_outside_hours(cal):

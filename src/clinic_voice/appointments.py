@@ -53,6 +53,16 @@ def _key(moment: datetime) -> str:
     return _local(moment).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
 
 
+def day_reason(day: date, now: datetime) -> str | None:
+    """D-037: why no time on `day` can ever be booked, or None. A time
+    that has passed today is about the time, not the day: None."""
+    if day.weekday() not in WORKDAYS:
+        return "closed"
+    if datetime.combine(day, OPEN, tzinfo=TZ) - _local(now) > MAX_AHEAD:
+        return "too_far"
+    return None
+
+
 def slots_on(day: date) -> list[datetime]:
     """Every slot start on `day`, booked or not (none on closed days)."""
     if day.weekday() not in WORKDAYS:

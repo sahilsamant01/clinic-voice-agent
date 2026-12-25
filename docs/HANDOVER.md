@@ -190,8 +190,11 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    booked). p95 1288 ms (FAIL, longer calls). D-035 retried once (that
    turn 2,166 ms). short-answers repeated the closed-Saturday offer 4x
    (D-028 note).
-   NEXT: choose how to handle doubled letters ("L ye") and the repeated
-   closed-day offer; then another full run before quoting numbers again.
+   D-037: a closed (or too far) day is not a known day: the note asks
+   for another day with the next free times, and the session clears it.
+   Replay of the stuck turn: 1/5 -> 5/5 moved to Monday 9 am. 593 tests.
+   NEXT: doubled letters ("L ye"), then another full run before quoting
+   numbers again.
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

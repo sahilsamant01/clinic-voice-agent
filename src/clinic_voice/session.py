@@ -59,7 +59,7 @@ from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError, groq_summary, groq_times
 from clinic_voice.pauses import PauseCapper
-from clinic_voice.appointments import TZ, Appointments, Refused
+from clinic_voice.appointments import TZ, Appointments, Refused, day_reason
 from clinic_voice.booking import (BookingState, clinic_now, day_from_words, is_no, is_yes, letters_from_words, name_confidence,
                                   time_asked, time_from_words,
                                   offered_days, sayable_name)
@@ -910,6 +910,11 @@ class CallSession:
             # D-030: a number only, never the name
             self.name_conf = name_confidence(self.booking.name, self.heard_words)
             log.info("turn %d name_conf=%s", number, "none" if self.name_conf is None else f"{self.name_conf:.2f}")
+        if self.booking.date and self.appointments and (why := day_reason(self.booking.date, clinic_now())):
+            # D-037: not kept as a known day, so later replies (and their
+            # details in the history) don't carry it; the note asks again.
+            self.booking.date = None
+            log.info("turn %d day_unbookable=%s", number, why)
         slot = self.booking.slot()
         if slot and self.appointments:
             self.booking.last_check = self.appointments.check(slot, clinic_now()) or "free"
