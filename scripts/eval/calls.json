@@ -1,5 +1,5 @@
 {
-  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain.",
+  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain. Booking calls spell the surname after giving the name (D-036).",
   "gap_ms": 1200,
   "pause_between_calls_s": 30,
   "calls": [
@@ -9,6 +9,7 @@
       {"say": "Around ten o'clock would be good."},
       {"say": "Ten is fine."},
       {"say": "My name is Alex Taylor."},
+      {"say": "T, A, Y, L, O, R."},
       {"say": "Yes, please."}
     ]},
     {"name": "change-mind", "voice": "Daniel", "expect": {"name": "Jordan Lee", "day": "Tuesday", "time": "14:30", "booked": true}, "turns": [
@@ -16,6 +17,7 @@
       {"say": "Actually, make it Tuesday instead.", "interrupt_after_ms": 800},
       {"say": "In the afternoon, maybe two thirty."},
       {"say": "It's Jordan Lee."},
+      {"say": "L E E."},
       {"say": "Yes, that's right."}
     ]},
     {"name": "cancel", "voice": "Moira", "expect": {"name": "Sam Nguyen", "day": "Friday", "time": "09:00", "booked": false, "said": "call you back"}, "turns": [
@@ -44,12 +46,14 @@
       {"say": "Tomorrow."},
       {"say": "Nine."},
       {"say": "Chris."},
+      {"say": "C, H, R, I, S."},
       {"say": "Yes."}
     ]},
     {"name": "fix-at-readback", "voice": "Tessa", "expect": {"name": "Lee Chen", "day": "Monday", "time": "14:30", "booked": true}, "turns": [
       {"say": "I'd like to book for Monday please."},
       {"say": "Two in the afternoon."},
       {"say": "Lee Chen."},
+      {"say": "C, H, E, N."},
       {"say": "No, make it two thirty."},
       {"say": "Yes."}
     ]}

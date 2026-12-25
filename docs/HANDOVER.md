@@ -182,9 +182,10 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    and name, code asks the caller to spell the surname and reads the
    letters itself (Deepgram check 19/19 as single letters); spell_names
    setting. 586 tests pass.
-   NEXT: D-036 step 3: add a spelling line to the scripted booking calls
-   (new audio, free), then a scripted run (paid, ask first) to see names
-   in bookings and whether slow spelling splits over two turns.
+   D-036 step 3 done: the four booking calls spell their surname after
+   the name (calls.json; audio remade with make_audio.py).
+   NEXT: a scripted run (paid, ask first; lid open) to see names in
+   bookings and whether slow spelling splits over two turns.
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

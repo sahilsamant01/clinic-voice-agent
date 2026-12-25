@@ -1809,3 +1809,12 @@ with spelling off, as they test the read-back alone. A breakage check of
 wording) now has its own test, and is caught. 586 tests pass. Not yet
 checked in a scripted run: the scripted calls need a spelling line first
 (step 3).
+
+**Step 3 (2026-12-25): scripted callers spell.** Each booking call says
+its surname's letters right after its name: book-simple "T, A, Y, L, O,
+R.", change-mind "L E E." (no pauses), short-answers "C, H, R, I, S."
+(one-word name), fix-at-readback "C, H, E, N.". The commas make macOS
+voices pause between letters, which tests the split-turn risk. Cancel
+and move give names but never reach spelling (the call-back line stops
+booking). Each booking call is one turn longer, so turns to a booking
+and latency are not strictly comparable with runs before D-036.
