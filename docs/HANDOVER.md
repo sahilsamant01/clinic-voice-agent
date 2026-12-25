@@ -172,9 +172,15 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    D-035: no reply text 0.9 s after sending -> the same request once
    more (llm_first_text_s, 0 = off); slow_retries in the call summary and
    run report. 552 tests pass. Not yet seen in a run.
-   NEXT: (c) a full clean run with D-034 and D-035 (with caffeinate, not a
-   Monday or Tuesday; Groq's 100 requests a day were nearly used on the
-   23rd) before quoting a completion rate or p95.
+   2026-12-25: full clean run with D-034 and D-035 (logs/eval-qwen5.out
+   + eval-qwen5b.out: the lid was closed after two calls, the other five
+   rerun): booked 3/3, WRONG 0, names 3/3, call-back 2/2, 0 refusals;
+   p50 920 / p95 1196 ms (PASS by 4 ms). 0 slow retries (slowest wait
+   848 ms): D-035 not yet seen working. Two clean runs: 7/7 booked, 0
+   wrong (12-21 before D-034, 12-25 after). Keep the lid OPEN during runs.
+   NEXT: update the README's numbers (two clean runs, p95 1196 ms with
+   dates). Then name spelling (Sam Gooyan, Priyasha): spell-it step
+   (free) or keyterms (paid).
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

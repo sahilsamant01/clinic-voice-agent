@@ -1349,6 +1349,23 @@ PASS vs 1.2 s for the first time (max 2090 ms); barge-in duck p95 263 ms.
 With 0 bookings this run is not one of the two clean runs for a
 completion rate: a full run with D-034 is still needed.
 
+**Third clean full qwen run (2026-12-25, Friday 4 pm Sydney, after D-034
+and D-035; logs/eval-qwen5.out + logs/eval-qwen5b.out).** The run stopped
+after two calls when the lid was closed (clamshell sleep: caffeinate -i
+does not prevent it); the dropped cancel call was thrown away and the
+five remaining calls rerun 30 minutes later with the lid open, same code.
+All 7 calls: 0 Groq refusals, 0 plain fallbacks, 0 model "booked" lines.
+Bookings: completed 3/3 (book-simple, change-mind, fix-at-readback),
+WRONG 0, name right 3/3, call-back line 2/2, turns to a booking [6, 5, 5];
+short-answers excluded (tomorrow a Saturday; the agent said the clinic
+is closed, offered Monday, and booked Monday 9 am after the read-back).
+Booking details: name 5/7, day 6/7 (short-answers' Monday scored against
+"tomorrow"), time 6/6. Names still misheard: "Sam Gooyan", "Priyasha"
+(neither a booking). First audio over 37 turns p50 920 ms, p95 1196 ms
+(PASS by 4 ms; max 1443 ms); barge-in duck p95 263 ms. Second clean run:
+with 2026-12-21's 4/4, two clean runs booked 7/7, 0 wrong. The first run
+was before D-034, so quote the two runs with their dates, not as one rate.
+
 ## D-027 A free practice model for scripted runs (2026-12-18)
 
 **Context.** Groq's free tier allows 100 requests a day PER MODEL (Groq
@@ -1681,6 +1698,11 @@ in these calls. Latency in this short run: p50 1089 ms, p95 3921 ms, set
 by one Groq queue spike (D-033). Three calls on one day: a full clean run
 is still needed before quoting a completion rate.
 
+**Full clean run (2026-12-25, D-026).** Booked 3/3, 0 wrong. The model
+recorded 17 times itself; code filled one (cancel's "Friday at nine",
+not booked: the call-back line had stopped booking). No "9 am or 9:30
+am?" choice offered for a time the caller gave.
+
 ## D-035 Retry a reply stuck in Groq's queue (2026-12-23)
 
 **Problem.** D-033's split shows the slow replies are Groq's queue, not
@@ -1727,3 +1749,8 @@ cancelled hidden reply leaving no retry behind, the app passing the
 setting, the call summary and eval state). A breakage check of 13
 deliberate faults: all 13 caught. 552 tests pass. Not yet checked in a
 scripted run.
+
+**Full clean run (2026-12-25, logs/eval-qwen5*.out).** 0 slow retries: no
+reply waited past 0.9 s (slowest wait 848 ms over 37 replies; queue p95
+240 ms). So the retry is still untested against a real stuck reply; it
+cost nothing when not needed.
