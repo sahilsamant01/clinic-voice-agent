@@ -1443,6 +1443,15 @@ code's new read-back (which replaces the model's line); unchanged details
 drop the read-back for this turn (nothing booked), with no call-wide flag.
 With no read-back waiting, D-028 is unchanged.
 
+**Seen (2026-12-25, logs/eval-d036.out): a closed "tomorrow" repeated.**
+In short-answers, "Tomorrow." was a Saturday; code filled that day and
+the agent offered Monday. The model then kept writing the Saturday date
+while saying "We are closed on Saturdays. Would you like to book for
+Monday the 28th of December instead?" four times, through "Nine.",
+"Chris." and the letters, until the caller's "Yes." An earlier run the
+same day moved to Monday at "Nine.". Excluded from the count; not fixed
+yet.
+
 ## D-029 With no day known, the note shows mornings and afternoons (2026-12-19)
 
 **Context.** In the D-028 run, a Saturday caller said "any day after three
@@ -1755,6 +1764,13 @@ reply waited past 0.9 s (slowest wait 848 ms over 37 replies; queue p95
 240 ms). So the retry is still untested against a real stuck reply; it
 cost nothing when not needed.
 
+**First retry (2026-12-25, logs/eval-d036.out).** One of 41 replies had no
+text by 0.9 s (book-simple, turn 1) and was sent again; the retry's wait
+was 827 ms, and the turn took 2,166 ms from end of speech to sound, the
+run's slowest. Whether the first request would have been slower is not
+known: it was cancelled. One case is not enough to judge the 0.9 s
+setting.
+
 ## D-036 Ask the caller to spell their surname (2026-12-25)
 
 **Problem.** Deepgram mishears unusual names: "Sam Gooyan" for Sam Nguyen,
@@ -1818,3 +1834,21 @@ voices pause between letters, which tests the split-turn risk. Cancel
 and move give names but never reach spelling (the call-back line stops
 booking). Each booking call is one turn longer, so turns to a booking
 and latency are not strictly comparable with runs before D-036.
+
+**Scripted run (2026-12-25, Friday 5 pm Sydney, logs/eval-d036.out).**
+Bookings: completed 2/3 (book-simple, fix-at-readback), WRONG 0, name
+right 2/2, call-back line 2/2, turns to a booking [7, 6]; short-answers
+excluded (tomorrow a Saturday). Spelling: streaming Deepgram writes the
+letters with full stops and some grouping ("T. A y l. O. R.", "C h e.
+N."), unlike the pre-recorded check; the reader still read Taylor (6
+letters) and Chen (4). No spelling was split over two turns, even with a
+pause after every letter. change-mind's "L E E." said without pauses was
+heard as "L ye.": the doubled E ran together into one word. Code asked
+again, as designed; the scripted caller has only one spelling line, so
+it fell out of step, code kept the heard name and read it back, and the
+script ended before its yes: not booked. A real caller would spell
+again, but doubled letters said fast are a real weakness. Not changed
+yet: reading a two-letter word as a doubled letter could misread real
+words, and giving change-mind pauses would hide the weakness. First
+audio over 41 turns p50 959 ms, p95 1288 ms (FAIL; longer calls, not
+strictly comparable).
