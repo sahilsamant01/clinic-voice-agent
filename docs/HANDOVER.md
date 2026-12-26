@@ -204,9 +204,12 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    off-topic turns in a row; the late text split a line and lost
    "Wednesday works". Model wording: Sunday moved to Monday without
    saying closed; Monday called "tomorrow".
-   NEXT: what to do when Deepgram's final text comes late (late text
-   joins the next turn instead of muddling it?); then the closed-day
-   wording. Rerun before quoting numbers again (paid, ask first).
+   D-039 step 1: when Deepgram's text stops more than 0.5 s short of
+   the caller's speech, code asks them to repeat (call-back offer on a
+   second miss) and drops late text for that turn. 613 tests pass.
+   NEXT: D-039 step 2, reconnect a stalled Deepgram stream; then the
+   closed-day wording. Rerun before quoting numbers again (paid, ask
+   first; keep the Mac awake: it slept mid-command on 12-26).
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

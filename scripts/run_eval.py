@@ -214,6 +214,7 @@ async def main() -> None:
     booking_rows = []   # D-026
     groq_rows = []      # D-033: every reply's times, ms only
     slow_retries = 0    # D-035
+    stt_behind = 0      # D-039
     promises = 0
     # The run's own calendar, as the server seeded it: demo bookings move
     # with the date, so a scripted slot may already be held (D-026).
@@ -242,6 +243,7 @@ async def main() -> None:
             score = score_call(spec.get("expect", {}), state, today)
             groq_rows += (state or {}).get("groq_times") or []
             slow_retries += (state or {}).get("slow_retries") or 0
+            stt_behind += (state or {}).get("stt_behind") or 0
             scores.append(score)
             got = {k: state.get(k) for k in ("name", "date", "time", "check")} if state else None
             print(f"   details: expected {expect}  got {got}  facts {state and state['facts']}  "
@@ -277,6 +279,7 @@ async def main() -> None:
     print(groq_report(groq_rows))
     deadline = os.environ.get("LLM_FIRST_TEXT_S", Settings.model_fields["llm_first_text_s"].default)
     print(f"slow retries (D-035, no text by {deadline} s; 0 = off): {slow_retries}")
+    print(f"asked to repeat, Deepgram behind (D-039): {stt_behind}")
     print("(simulated page: a real browser adds ~20 ms before sound; numbers are best case)")
     if warning := rate_limit_warning(log_path.with_suffix(".server.log").read_text()):
         print(f"\n{warning}")

@@ -1987,3 +1987,57 @@ call-back line 2/2, names right 3/4.
   "Wednesday works" was lost (off-topic: day wrong). The other slow
   turns: model first text ~1 s on a few turns, one 1.35 s voice reply.
   D-035 retries: 0. Barge-in back-off p95 263 ms: pass.
+
+## D-039 When Deepgram falls behind: ask, don't guess (2026-12-26)
+
+**Problem.** In the 12-26 run (D-038), one Deepgram connection fell
+behind: final text arrived 1.6 s late typically and 7.5 s at worst, against
+about 0.2 s on the other six calls; by the end it sent nothing (last
+text at 37.6 s of audio, 45 s sent, no flush within 5 s at close). The
+1 s finalize wait ran out, and the turn went to the model with whatever
+it had: half a line ("Hold on."). The rest of that line arrived later
+and became the next turn's text, so every reply after it answered the
+line before, and "Wednesday works" was never transcribed. Every finalize
+timeout in all saved server logs (12) was 0.8 to 8.7 s behind, never
+just a little.
+
+**Decision (step 1 of 2).** At a turn's end, if no text, final or live,
+reaches within `stt_behind_s` (0.5 s) of where the caller stopped, code
+says "Sorry, I missed that. Could you say it again?" and nothing goes to
+the model. A second miss in a row says "Sorry, I'm having trouble hearing
+you. Could you say it once more? If it keeps cutting out, the clinic team
+can call you back instead."; a heard turn starts the count again. Text
+that arrives later for audio up to the missed turn's end is dropped, so
+it can't become the start of the next turn. Live text that gets close to
+the end is still used, as before (the 0.5 s is an assumption: live text
+ending a little before VAD's speech end is usually the whole line). The
+missed turn counts in the latency numbers (it is how long the caller
+waited), unlike GO_AHEAD. Logs: "stt behind by N ms", "late text
+dropped (n)", and stt_behind / late_dropped in the call summary;
+stt_behind in the eval state and the run report. `stt_behind_s=0` turns
+it off.
+
+**Step 2 (next, own entry).** Reconnect a stalled connection and resend
+the audio it hasn't transcribed. Step 1 alone can't help when Deepgram
+has stopped for good: every turn after would be "missed".
+
+**Rejected.** A longer finalize wait (slower on every slow turn, and no
+help when Deepgram has stopped). Sending the half line to the model with
+a warning (it still answers confidently).
+
+**Limits.** A live call where Deepgram is behind now hears "missed that"
+instead of a wrong reply: better, but still a repeat. Dropped late text
+is lost even if it was right. The real slowdown can't be made on demand:
+checked with the fake Deepgram only.
+
+**Checked (2026-12-26).** 8 new tests (the two lines' wording; far
+behind asks and skips the model; a little behind still uses the live
+text; late text for a missed turn is not the next turn's; two misses
+offer the call back; a heard turn starts the count again; the off
+switch; the summary and eval-state counts). The fake Deepgram can now
+send results at a set audio frame, and these tests speak one turn at a
+time like a caller. A breakage check of 12 deliberate faults: 10 caught.
+One missed fault (also judging turns that ended on a final) can't change
+anything, since those already reach the end, so that check was removed;
+the other (the in-a-row count never reset) now has its own test. Then
+11/11 caught. 613 tests pass. Not yet in a scripted run.

@@ -66,7 +66,8 @@ from clinic_voice.booking import (BookingState, clinic_now, day_from_words, is_n
 from clinic_voice.facts import Facts, plain_messages, read_reply
 from clinic_voice.notes import clinic_note
 from clinic_voice.prompts import (
-    ASK_AGAIN, BUSY_GOODBYE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, ONE_PER_CALL,
+    ASK_AGAIN, BUSY_GOODBYE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, MISSED_AGAIN_LINE,
+    MISSED_LINE, ONE_PER_CALL,
     RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, letters_line, readback_line, spell_line, system_prompt,
 )
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
@@ -257,6 +258,11 @@ class CallSession:
         self.name_conf: float | None = None             # D-030: how sure Deepgram was of the name
         self.latest_interim = ""
         self.finals_cover_s = 0.0  # audio time the final text reaches so far
+        self.interim_cover_s = 0.0  # D-039: audio time the latest live text reaches
+        self.answered_until_s = 0.0  # D-039: text for audio before this belongs to a missed turn
+        self.stt_behind = 0          # D-039: turns answered "missed that" (Deepgram behind)
+        self.missed_in_row = 0
+        self.late_dropped = 0        # D-039: late pieces of text dropped (belonged to a missed turn)
         self.finals_n = 0          # finals received this call
         self.last_final_at = 0.0   # when the latest final arrived (monotonic)
         self.early_finalizes = 0
@@ -389,9 +395,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d rate_limits=%d slow_retries=%d groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d rate_limits=%d slow_retries=%d stt_behind=%d late_dropped=%d groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.rate_limits, self.llm.slow_retries, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
+                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.rate_limits, self.llm.slow_retries, self.stt_behind, self.late_dropped, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -416,6 +422,7 @@ class CallSession:
                "spelled": b.spelled,  # D-036
                "groq_times": self.groq_times,  # D-033: ms only
                "slow_retries": self.llm.slow_retries,  # D-035
+               "stt_behind": self.stt_behind,          # D-039
                # D-026: what code actually booked (the details may change after)
                "booked_slot": {"name": b.booked[0], "date": b.booked[1].isoformat(),
                                "time": b.booked[2].strftime("%H:%M")} if b.booked else None}
@@ -531,6 +538,10 @@ class CallSession:
         turn, self.waiting = self.waiting, None
         if turn.timeout and turn.timeout is not asyncio.current_task():
             turn.timeout.cancel()
+        reached_s = max(self.finals_cover_s, self.interim_cover_s if self.latest_interim else 0.0)
+        behind_s = turn.speech_end_s - reached_s
+        # A turn ended on a final already reaches the end: only a timeout can be behind.
+        behind = self.settings.stt_behind_s > 0 and behind_s > self.settings.stt_behind_s
         parts = list(self.final_texts)
         if reason not in ("final", "already final") and self.latest_interim:
             parts.append(self.latest_interim)  # best guess when no final came
@@ -560,6 +571,19 @@ class CallSession:
         if self.ending is not None:
             self._drop_guess()  # saying goodbye: nothing more goes to Groq (D-022)
             return
+        if behind:
+            # D-039: Deepgram's text stops short of where the caller stopped
+            # (it fell behind, or stalled). Half a sentence, or text from
+            # earlier, would get a confident wrong reply: ask instead.
+            self._drop_guess()
+            self.answered_until_s = turn.speech_end_s
+            self.stt_behind += 1
+            self.missed_in_row += 1
+            log.info("turn %d stt behind by %d ms; asked to repeat (%d in a row)",
+                     turn.number, behind_s * 1000, self.missed_in_row)
+            await self._code_line(turn.number, MISSED_LINE if self.missed_in_row == 1 else MISSED_AGAIN_LINE)
+            return
+        self.missed_in_row = 0
         guess, self.guess = self.guess, None
         if self.settings.echo_guard and self.pending_stop and self.pending_stop[1] == turn.number and text.strip():
             # The page hasn't said yet how much of the agent was heard. The
@@ -952,6 +976,14 @@ class CallSession:
         # its earlier replies as the JSON it is asked to write (D-021).
         self.history.append({"role": "assistant", "content": text, "details": self.booking.fields()})
 
+    async def _code_line(self, number: int, line: str) -> None:
+        """D-039: a fixed line for a turn code answers without the model. It
+        counts in the latency numbers: it is how long the caller waited."""
+        self.reply_turn = number
+        self._add_reply(number, line)
+        await self._send({"type": "reply_done", "turn": number, "text": line})
+        await self._say(number, line)
+
     async def _go_ahead(self, number: int) -> None:
         self.untimed_turns.add(number)
         self.reply_turn = number
@@ -1187,6 +1219,15 @@ class CallSession:
 
     async def _pump_transcripts(self) -> None:
         async for t in self.stt.results():
+            late = t.text and t.start + t.duration <= self.answered_until_s + COVER_TOLERANCE_S
+            if late:
+                # D-039: text for a turn already answered "missed that": it
+                # must not become the start of the next turn.
+                if t.is_final:
+                    self.late_dropped += 1
+                    log.info("late text dropped (%d so far)", self.late_dropped)
+                    self.finals_cover_s = max(self.finals_cover_s, t.start + t.duration)
+                continue
             if t.is_final:
                 self.finals_n += 1
                 self.last_final_at = time.monotonic()
@@ -1197,6 +1238,7 @@ class CallSession:
                 self.finals_cover_s = max(self.finals_cover_s, t.start + t.duration)
             else:
                 self.latest_interim = t.text
+                self.interim_cover_s = t.start + t.duration
 
             if t.text:  # Deepgram sends empty results during silence
                 await self._send({

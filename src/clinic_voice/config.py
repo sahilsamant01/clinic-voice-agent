@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     speculative_start: bool = True  # D-015: starts on final text; 49/49 adopted in scripted runs
     # After a turn ends: how long to wait for Deepgram's final text.
     finalize_timeout_ms: int = Field(default=1000, gt=0)
+    # D-039: when no text (final or live) reaches within this many seconds of
+    # where the caller stopped, Deepgram is behind: ask them to repeat. 0 = off.
+    stt_behind_s: float = Field(default=0.5, ge=0)
     # LLM replies (D-009). Fallback model: openai/gpt-oss-20b with "low".
     groq_url: str = "https://api.groq.com/openai/v1/chat/completions"
     groq_model: str = "qwen/qwen3.8-27b"

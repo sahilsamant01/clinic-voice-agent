@@ -87,6 +87,10 @@ GREETING = "Hi, you've reached the clinic. How can I help with your appointment?
 # "hi", a cough): the agent has stopped, so it hands the floor back out loud
 # instead of leaving silence (D-011, live run 2).
 GO_AHEAD = "Sorry, go ahead."
+# D-039: Deepgram's text fell behind the caller, so code doesn't guess.
+MISSED_LINE = "Sorry, I missed that. Could you say it again?"
+MISSED_AGAIN_LINE = ("Sorry, I'm having trouble hearing you. Could you say it once more? "
+                     "If it keeps cutting out, the clinic team can call you back instead.")
 
 
 # --- said by code, never by the model (D-025) ---------------------------

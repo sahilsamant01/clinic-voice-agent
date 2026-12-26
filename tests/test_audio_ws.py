@@ -43,8 +43,9 @@ class FakeStt:
     """Stands in for DeepgramStream. Emits `script` once audio starts."""
 
     def __init__(self, script=(), connect_error=False, drop_after_first_frame=False,
-                 final_on_finalize=None, confidences=None):
+                 final_on_finalize=None, confidences=None, at_frame=None):
         self.script = list(script)
+        self.at_frame = dict(at_frame or {})  # D-039: frame number -> results sent then
         # text, None = never answer, or a list: one answer per Finalize, in order
         self.final_on_finalize = final_on_finalize
         self.confidences = confidences or {}  # D-030: word -> confidence; others 0.99
@@ -62,6 +63,8 @@ class FakeStt:
 
     async def send_audio(self, frame):
         self.frames.append(frame)
+        for t in self.at_frame.pop(len(self.frames), ()):
+            self._queue.put_nowait(t)
         if len(self.frames) == 1:
             for t in self.script:
                 self._queue.put_nowait(t)
@@ -1455,7 +1458,7 @@ def test_slow_retries_are_in_the_call_summary_and_eval_state(client, stt, vad, l
 
     monkeypatch.setattr(FakeLlm, "stream", stream_counting_a_retry)
     one_turn_call(client)
-    assert "slow_retries=1 groq=" in caplog.text
+    assert "slow_retries=1 stt_behind=0 late_dropped=0 groq=" in caplog.text
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
     assert row["slow_retries"] == 1
 
@@ -2576,3 +2579,111 @@ def test_the_models_name_at_the_confirm_turn_is_not_taken(client, cal, stt, vad,
     stt.kwargs = {"final_on_finalize": ["Sam Gooyan.", "N g u y e n.", "Yes."]}
     done = _turns(client, 3)
     assert done[3]["text"] == readback_line("Sam Nguyen", day, at)
+
+
+
+# --- D-039: Deepgram behind: ask the caller to repeat, drop late text ---
+
+from clinic_voice.prompts import MISSED_AGAIN_LINE, MISSED_LINE  # noqa: E402
+
+LONG_SPEECH = [0.0] * 5 + [0.9] * 50 + [0.0] * 30   # 1 s of speech: ends ~1.1 s in
+
+
+def _late_call(client, vad, turns):
+    vad["probs"] = LONG_SPEECH * turns
+    with connect(client) as ws:
+        ws.send_text(START)
+        greeting_heard(ws)
+        msgs = []
+        for n in range(1, turns + 1):  # like a caller: speak, then wait for the answer
+            stream_frames(ws, len(LONG_SPEECH))
+            msgs += receive_until(ws, lambda m, n=n: m["type"] == "reply_done" and m["turn"] == n)
+        assert hang_up(ws) == 1000
+    return msgs
+
+
+def test_missed_line_constants():
+    assert MISSED_LINE == "Sorry, I missed that. Could you say it again?"
+    assert MISSED_AGAIN_LINE == ("Sorry, I'm having trouble hearing you. Could you say it once more? "
+                                 "If it keeps cutting out, the clinic team can call you back instead.")
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_text_far_behind_the_speech_asks_to_repeat_and_skips_the_model(client, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    stt.kwargs = {"script": [interim("book me")], "final_on_finalize": None}   # 0.4 s of a 1 s line
+    msgs = _late_call(client, vad, 1)
+    done = [m for m in msgs if m["type"] == "reply_done"]
+    assert done[-1]["text"] == MISSED_LINE
+    assert llm["made"][0].calls == []          # nothing went to the model
+    assert "turn 1 stt behind" in caplog.text
+    # The missed turn still counts in the latency numbers: it is how long the caller waited.
+    # Not marked untimed (unlike GO_AHEAD): it counts once the page reports playback.
+    assert any(r["event"] == "stt_final" and r["turn"] == 1 for r in read_latency(tmp_path))
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_text_a_little_behind_is_still_used(client, stt, vad, llm):
+    # Live text reaching close to the end of the speech is the best guess, as before.
+    stt.kwargs = {"script": [Transcript("book me for thursday", is_final=False, speech_final=False,
+                                        start=0.0, duration=0.9)], "final_on_finalize": None}
+    msgs = _late_call(client, vad, 1)
+    turn = next(m for m in msgs if m["type"] == "turn")
+    assert turn["text"] == "book me for thursday"
+    assert [m for m in msgs if m["type"] == "reply_done"][-1]["text"] != MISSED_LINE
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_late_text_for_a_missed_turn_is_not_the_next_turns(client, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    # Turn 1 (speech ~0.1-1.1 s): only live text for its start, so it is
+    # missed. During turn 2 (speech ~1.8-2.8 s) the late final for turn 1
+    # comes, then the final for turn 2's own words.
+    late = Transcript("book me", is_final=True, speech_final=False, start=0.0, duration=0.4)
+    own = Transcript("thursday please", is_final=True, speech_final=False, start=1.7, duration=1.2)
+    stt.kwargs = {"script": [interim("book me")], "final_on_finalize": None,
+                  "at_frame": {100: [late], 140: [own]}}
+    msgs = _late_call(client, vad, 2)
+    turns = {m["turn"]: m["text"] for m in msgs if m["type"] == "turn"}
+    assert turns[2] == "thursday please"
+    assert "late text dropped" in caplog.text
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_two_misses_in_a_row_offer_the_call_back(client, stt, vad, llm):
+    stt.kwargs = {"script": [interim("book me")], "final_on_finalize": None}
+    msgs = _late_call(client, vad, 2)
+    done = {m["turn"]: m["text"] for m in msgs if m["type"] == "reply_done"}
+    assert done[1] == MISSED_LINE and done[2] == MISSED_AGAIN_LINE
+
+
+@pytest.mark.settings(max_recording_seconds=10, stt_behind_s=0)
+def test_behind_check_can_be_turned_off(client, stt, vad, llm):
+    stt.kwargs = {"script": [interim("book me")], "final_on_finalize": None}
+    msgs = _late_call(client, vad, 1)
+    assert next(m for m in msgs if m["type"] == "turn")["text"] == "book me"
+    assert [m for m in msgs if m["type"] == "reply_done"][-1]["text"] != MISSED_LINE
+
+
+@pytest.mark.settings(max_recording_seconds=10, eval_state_path="EVAL_TMP")
+def test_missed_and_dropped_counts_in_summary_and_eval_state(client, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    late = Transcript("book me", is_final=True, speech_final=False, start=0.0, duration=0.4)
+    own = Transcript("thursday please", is_final=True, speech_final=False, start=1.7, duration=1.2)
+    stt.kwargs = {"script": [interim("book me")], "final_on_finalize": None,
+                  "at_frame": {100: [late], 140: [own]}}
+    _late_call(client, vad, 2)
+    assert "stt_behind=1 late_dropped=1 groq=" in caplog.text
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["stt_behind"] == 1
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_a_good_turn_between_misses_starts_the_count_again(client, stt, vad, llm):
+    own = Transcript("thursday please", is_final=True, speech_final=False, start=1.7, duration=1.2)
+    stt.kwargs = {"script": [interim("book me")], "final_on_finalize": None, "at_frame": {140: [own]}}
+    msgs = _late_call(client, vad, 3)
+    done = {m["turn"]: m["text"] for m in msgs if m["type"] == "reply_done"}
+    assert done[1] == MISSED_LINE
+    assert done[2] not in (MISSED_LINE, MISSED_AGAIN_LINE)   # heard: the model answers
+    assert done[3] == MISSED_LINE                             # first miss again, not the second line
