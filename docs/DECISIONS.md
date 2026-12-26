@@ -1961,5 +1961,29 @@ said back, misheard letters refused twice and never booked, the model's
 garbled name at the confirm turn not taken), and the D-036 call tests
 now include the confirm turn. A breakage check of 13 deliberate faults:
 12 caught; the missed one (the model's name taken at the confirm turn)
-now has its own test and is caught. 605 tests pass. Not yet checked in a
-scripted run.
+now has its own test and is caught. 605 tests pass.
+
+**Scripted run (2026-12-26, all 7 calls, logs/eval-d038.out, latency
+log logs/eval-20261226T184931.jsonl, ~11 cents Deepgram, ~41 Groq
+requests).** Booked 4/4, WRONG bookings 0, model claiming a booking 0,
+call-back line 2/2, names right 3/4.
+- D-038: "L, double E." was heard as "L. E e.", read as L-E-E, matched
+  "Lee": no letters said back, booked. The same call did not book in the
+  D-036 run. No spelling differed from the heard name, so the
+  said-back step was not needed in this run.
+- D-037: "Tomorrow" (a Sunday) went straight to Monday 9 am and booked;
+  no repeated closed-day offer.
+- Name wrong: "Lee Chen" booked as "Li Chen". The surname was spelled
+  right; the first name is not spelled (a D-036 limit).
+- The model's wording: in short-answers it moved Sunday to Monday
+  without saying the clinic is closed on Sundays; in off-topic it called
+  Monday "tomorrow".
+- p95 2,070 ms: FAIL (target < 1,200; D-036 run 1,288). 4 of the 9
+  turns over 1,150 ms were off-topic turns 2 to 5 in a row, where
+  Deepgram's final text missed the 1 s finalize deadline (stt_final
+  1,049 to 1,503 ms; 1,503 is turn end + the deadline). In the D-036 run
+  stt_final p95 was 523 ms. The late text also split "Hold on, let me
+  check my diary" over two turns, the replies ran one behind, and
+  "Wednesday works" was lost (off-topic: day wrong). The other slow
+  turns: model first text ~1 s on a few turns, one 1.35 s voice reply.
+  D-035 retries: 0. Barge-in back-off p95 263 ms: pass.

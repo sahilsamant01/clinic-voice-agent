@@ -198,9 +198,15 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    that changes the heard name is said back ("I have N, G, U, Y, E, N.
    Is that right?") and needs a clear yes. change-mind says "L, double
    E.". 605 tests pass.
-   NEXT: a full scripted run with D-036 to D-038 (paid, ask first; lid
-   open; Groq's 100 a day must have room: ~45 requests) before quoting
-   numbers again.
+   Full run 2026-12-26 (logs/eval-d038.out): booked 4/4, 0 wrong,
+   names 3/4 (Li Chen: first name not spelled), double E booked Lee.
+   p95 2,070 ms FAIL: Deepgram missed the 1 s finalize deadline on four
+   off-topic turns in a row; the late text split a line and lost
+   "Wednesday works". Model wording: Sunday moved to Monday without
+   saying closed; Monday called "tomorrow".
+   NEXT: what to do when Deepgram's final text comes late (late text
+   joins the next turn instead of muddling it?); then the closed-day
+   wording. Rerun before quoting numbers again (paid, ask first).
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).
