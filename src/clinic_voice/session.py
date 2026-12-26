@@ -59,7 +59,7 @@ from clinic_voice.config import Settings
 from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError, groq_summary, groq_times
 from clinic_voice.pauses import PauseCapper
-from clinic_voice.appointments import TZ, Appointments, Refused, day_reason
+from clinic_voice.appointments import TZ, Appointments, Refused, day_reason, holiday_name
 from clinic_voice.booking import (BookingState, clinic_now, day_from_words, is_no, is_yes, letters_from_words, name_confidence,
                                   time_asked, time_from_words,
                                   offered_days, sayable_name)
@@ -867,7 +867,7 @@ class CallSession:
             next_open = next((d for d in sorted(self.days)
                               if d > self.closed_asked and self.appointments.free_slots(d, now)), None)
             log.info("turn %d closed day: code offers the next open day", number)
-            return closed_day_line(self.closed_asked, next_open)
+            return closed_day_line(self.closed_asked, next_open, holiday_name(self.closed_asked))
         if b.pending:
             if said_callback and now_details == b.pending:
                 # Same details plus a call-back line: book nothing this turn.
@@ -941,10 +941,11 @@ class CallSession:
             # and the model's day is not taken (it picked Monday for "tomorrow").
             now = clinic_now()
             asked = day_from_words(caller_text, now.date(), self.days, True)
-            if asked and day_reason(asked, now) == "closed":
+            why = day_reason(asked, now) if asked else None
+            if why in ("closed", "holiday"):   # D-041: a public holiday too
                 self.closed_asked = asked
                 facts, date_by = replaced(facts, date=None), "none"
-                log.info("turn %d day_unbookable=closed", number)
+                log.info("turn %d day_unbookable=%s", number, why)
         if facts.date is None and self.closed_asked is None:
             # D-023: the model left the day blank; take it from the caller's
             # own words when they are clear. Never overrides the model.

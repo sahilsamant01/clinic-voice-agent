@@ -369,3 +369,40 @@ def test_a_bare_number_once_time_is_known_changes_nothing(cal):
 def test_a_range_is_left_to_the_model(cal):
     n = note(BookingState(date=FRI), cal, "Any time after three in the afternoon.")
     assert "Still needed: time, name." in n and "Free start times on Friday 18 December" in n
+
+
+# --- D-041: public holidays ---
+
+SUN27 = date(2026, 12, 27)
+
+
+def _note_on(day, hour, caller_text="", state=None, cal=None):
+    now = datetime(day.year, day.month, day.day, hour, 0, tzinfo=TZ)
+    return clinic_note(state or BookingState(), caller_text, day, set(offered_days(day)), cal, now)
+
+
+def test_on_sunday_27th_the_note_says_tomorrow_is_a_holiday(cal):
+    n = _note_on(SUN27, 10, cal=cal)
+    assert ("- The clinic is closed today (Sunday) and tomorrow (Monday 28 December, Boxing Day "
+            "public holiday). The next day it is open is Tuesday 29 December; that is not tomorrow.") in n
+    assert "Next free times: Tuesday 29 December" in n
+    assert "Monday 28 December:" not in n
+
+
+def test_on_the_holiday_itself_the_note_says_closed_today(cal):
+    n = _note_on(date(2026, 12, 28), 10, cal=cal)
+    assert ("- The clinic is closed today (Monday 28 December, Boxing Day public holiday). "
+            "Tomorrow, Tuesday 29 December, it is open.") in n
+
+
+def test_a_holiday_from_the_callers_words_is_not_a_known_day(cal):
+    n = _note_on(SUN27, 10, "Monday please.", BookingState(time=time(9, 0), name="Chris"), cal)
+    assert ("- The caller asked for Monday 28 December: the clinic is closed for the Boxing Day "
+            "public holiday.") in n
+    assert "Still needed: day." in n and "- Ask next for: the day." in n
+
+
+def test_next_free_times_skip_new_years_day(cal):
+    n = _note_on(date(2026, 12, 31), 8, cal=cal)
+    assert "Next free times: Thursday 31 December" in n
+    assert "Friday 1 January" not in n and "Monday 4 January" in n

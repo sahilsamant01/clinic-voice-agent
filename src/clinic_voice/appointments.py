@@ -23,8 +23,30 @@ WORKDAYS = {0, 1, 2, 3, 4}           # Monday..Friday
 MAX_AHEAD = timedelta(days=60)
 MAX_NAME = 80
 
+# D-041: NSW public holidays, copied from nsw.gov.au/about-nsw/public-holidays
+# (page updated 2026-12-15). An "additional day" (the weekday a weekend
+# holiday moves to) carries the holiday's name. The Bank Holiday is not a
+# public holiday. Add each new year's dates from that page.
+HOLIDAYS = {
+    date(2026, 1, 1): "New Year's Day", date(2026, 1, 26): "Australia Day",
+    date(2026, 4, 3): "Good Friday", date(2026, 4, 4): "Easter Saturday",
+    date(2026, 4, 5): "Easter Sunday", date(2026, 4, 6): "Easter Monday",
+    date(2026, 4, 25): "Anzac Day", date(2026, 4, 27): "Anzac Day",
+    date(2026, 6, 8): "King's Birthday", date(2026, 10, 5): "Labour Day",
+    date(2026, 12, 25): "Christmas Day", date(2026, 12, 26): "Boxing Day",
+    date(2026, 12, 28): "Boxing Day",
+    date(2027, 1, 1): "New Year's Day", date(2027, 1, 26): "Australia Day",
+    date(2027, 3, 26): "Good Friday", date(2027, 3, 27): "Easter Saturday",
+    date(2027, 3, 28): "Easter Sunday", date(2027, 3, 29): "Easter Monday",
+    date(2027, 4, 25): "Anzac Day", date(2027, 4, 26): "Anzac Day",
+    date(2027, 6, 14): "King's Birthday", date(2027, 10, 4): "Labour Day",
+    date(2027, 12, 25): "Christmas Day", date(2027, 12, 26): "Boxing Day",
+    date(2027, 12, 27): "Christmas Day", date(2027, 12, 28): "Boxing Day",
+}
+HOLIDAYS_UNTIL = date(2027, 12, 31)   # the list is complete up to here
+
 # Reasons check() and Refused give, as stable codes for code to act on.
-REASONS = ("closed", "outside_hours", "off_boundary", "past", "too_far", "taken", "bad_name")
+REASONS = ("closed", "holiday", "outside_hours", "off_boundary", "past", "too_far", "taken", "bad_name")
 
 
 class Refused(Exception):
@@ -53,19 +75,36 @@ def _key(moment: datetime) -> str:
     return _local(moment).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
 
 
+def is_open(day: date) -> bool:
+    """A weekday that is not a public holiday (D-041)."""
+    return day.weekday() in WORKDAYS and day not in HOLIDAYS
+
+
+def holiday_name(day: date) -> str | None:
+    """The public holiday on a weekday, or None (a weekend is just closed)."""
+    return HOLIDAYS.get(day) if day.weekday() in WORKDAYS else None
+
+
+def holidays_cover(now: datetime) -> bool:
+    """D-041: does the holiday list reach as far as callers can book?"""
+    return (_local(now) + MAX_AHEAD).date() <= HOLIDAYS_UNTIL
+
+
 def day_reason(day: date, now: datetime) -> str | None:
     """D-037: why no time on `day` can ever be booked, or None. A time
     that has passed today is about the time, not the day: None."""
     if day.weekday() not in WORKDAYS:
         return "closed"
+    if day in HOLIDAYS:
+        return "holiday"   # D-041
     if datetime.combine(day, OPEN, tzinfo=TZ) - _local(now) > MAX_AHEAD:
         return "too_far"
     return None
 
 
 def slots_on(day: date) -> list[datetime]:
-    """Every slot start on `day`, booked or not (none on closed days)."""
-    if day.weekday() not in WORKDAYS:
+    """Every slot start on `day`, booked or not (none on closed days or holidays)."""
+    if not is_open(day):
         return []
     start = datetime.combine(day, OPEN, tzinfo=TZ)
     end = datetime.combine(day, CLOSE, tzinfo=TZ)
@@ -97,6 +136,8 @@ class Appointments:
         start, now = _local(start), _local(now)
         if start.weekday() not in WORKDAYS:
             return "closed"
+        if start.date() in HOLIDAYS:
+            return "holiday"   # D-041
         if start.time() < OPEN or start + SLOT > datetime.combine(start.date(), CLOSE, tzinfo=TZ):
             return "outside_hours"
         if start not in slots_on(start.date()):
@@ -160,7 +201,7 @@ def seed_demo(store: Appointments, now: datetime) -> int:
     days, day = [], _local(now).date()
     while len(days) < 5:
         day += timedelta(days=1)
-        if day.weekday() in WORKDAYS:
+        if is_open(day):   # D-041: a holiday has no slots to take
             days.append(day)
     n = 0
     for name, d, slot in _DEMO:

@@ -1719,7 +1719,9 @@ def test_code_fills_the_day_the_model_left_blank(client, stt, vad, llm, caplog, 
 @pytest.mark.settings(speculative_start=False)
 def test_the_models_date_wins_over_the_callers_day_word(client, stt, vad, llm, tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="clinic_voice")
-    day = _a_weekday_soon()
+    from datetime import date
+    _wednesday_morning(monkeypatch)        # D-041: "tomorrow" open whatever today is (not a holiday)
+    day = date(2026, 12, 18)               # the model's Friday; code would say Thursday
     llm["kwargs"] = {"pieces": _facts_reply(day)}
     vad["probs"] = SPEECH_THEN_QUIET
     stt.kwargs = {"final_on_finalize": "Tomorrow please."}      # code would say tomorrow
@@ -1826,8 +1828,13 @@ def _tomorrow_line():
     from datetime import timedelta
     from clinic_voice.booking import clinic_now
     from clinic_voice.notes import spoken_day
+    from clinic_voice.appointments import holiday_name
     d = clinic_now().date() + timedelta(days=1)
-    return f"closed on {d:%A}s" if d.weekday() > 4 else f"Free start times on {spoken_day(d)}:"
+    if d.weekday() > 4:
+        return f"closed on {d:%A}s"
+    if name := holiday_name(d):
+        return f"closed for the {name} public holiday"   # D-041
+    return f"Free start times on {spoken_day(d)}:"
 
 
 @pytest.mark.settings(clinic_note=True, speculative_start=False)
@@ -2883,3 +2890,49 @@ def test_a_closed_day_said_at_the_read_back_is_left_to_the_read_back(client, stt
     assert done[1]["text"] == readback_line("Priya Shah", monday, ten)
     from clinic_voice.prompts import ASK_AGAIN
     assert done[2]["text"] == ASK_AGAIN   # the read-back asked again, not the closed-day line
+
+
+# --- D-041: a public holiday gets code's line with the holiday named ---
+
+def test_holiday_line_wording():
+    assert closed_day_line(date(2026, 12, 28), date(2026, 12, 29), "Boxing Day") == (
+        "Sorry, the clinic is closed on Monday 28 December for the Boxing Day public holiday. "
+        "The next day we're open is Tuesday 29 December. Would that suit you, or would you like another day?")
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_monday_on_sunday_27th_gets_the_holiday_line(client, stt, vad, llm, monkeypatch, caplog):
+    from datetime import datetime
+    from clinic_voice.appointments import TZ
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    monkeypatch.setattr("clinic_voice.session.clinic_now", lambda: datetime(2026, 12, 27, 10, 0, tzinfo=TZ))
+    llm["kwargs"] = {"pieces_by_call": [_reply("What time on Monday?", None, date(2026, 12, 28))]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["Monday please."]}
+    done = _turns(client, 1)
+    assert done[1]["text"] == closed_day_line(date(2026, 12, 28), date(2026, 12, 29), "Boxing Day")
+    assert done[1]["by"] == "code"
+    assert "turn 1 day_unbookable=holiday" in caplog.text
+    assert "turn 1 facts ok; date_by=none; time_by=none; known name=False date=False" in caplog.text
+
+
+def test_startup_warns_when_the_holiday_list_runs_short(monkeypatch, tmp_path, caplog):
+    from datetime import datetime
+    from fastapi.testclient import TestClient
+    from clinic_voice import app as app_module
+    from clinic_voice.appointments import TZ
+    from clinic_voice.config import get_settings
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-test-value")
+    monkeypatch.setenv("GROQ_API_KEY", "gq-test-value")
+    monkeypatch.setenv("BOOKINGS_PATH", str(tmp_path / "b.db"))
+    monkeypatch.setenv("LATENCY_LOG_PATH", str(tmp_path / "l.jsonl"))
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    for when, warned in ((datetime(2027, 11, 15, 10, 0, tzinfo=TZ), True),
+                         (datetime(2026, 12, 21, 10, 0, tzinfo=TZ), False)):
+        caplog.clear()
+        get_settings.cache_clear()
+        monkeypatch.setattr(app_module, "clinic_now", lambda when=when: when)
+        with TestClient(app_module.app):
+            pass
+        assert ("public holiday list ends 2027-12-31" in caplog.text) == warned
+    get_settings.cache_clear()

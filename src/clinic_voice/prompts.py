@@ -58,6 +58,7 @@ Days:
 def system_prompt(today) -> str:
     """The rules plus the facts instructions, with today's list of days."""
     from clinic_voice.booking import offered_days  # booking imports nothing from here
+    from clinic_voice.appointments import holiday_name
 
     lines = []
     for i, d in enumerate(offered_days(today)):
@@ -65,6 +66,8 @@ def system_prompt(today) -> str:
         tags = ["today"] if i == 0 else ["tomorrow"] if i == 1 else []
         if d.weekday() >= 5:
             tags.append("closed")
+        elif holiday_name(d):
+            tags.append("closed, public holiday")   # D-041
         tag = f" ({', '.join(tags)})" if tags else ""
         lines.append(f"{d:%A} {d.day} {d:%B} = {d.isoformat()}{tag}")
     return SYSTEM_PROMPT + "\n" + FACTS_INSTRUCTIONS.format(days="\n".join(lines))
@@ -106,11 +109,15 @@ def readback_line(name: str, day, at) -> str:
     return f"Just to check: {name}, {spoken_day(day)} at {spoken_time(at)}. Shall I book that?"
 
 
-def closed_day_line(day, next_open) -> str:
+def closed_day_line(day, next_open, holiday: str | None = None) -> str:
     """D-040: code's answer when the caller asks for a day the clinic is
-    closed: the model ignored the note and picked another day itself."""
+    closed: the model ignored the note and picked another day itself.
+    D-041: a public holiday is named."""
     from clinic_voice.notes import spoken_day
-    line = f"Sorry, the clinic is closed on {day:%A}s. We're open Monday to Friday. "
+    if holiday:
+        line = f"Sorry, the clinic is closed on {spoken_day(day)} for the {holiday} public holiday. "
+    else:
+        line = f"Sorry, the clinic is closed on {day:%A}s. We're open Monday to Friday. "
     if next_open is None:
         return line + "Which day would suit you?"
     return line + (f"The next day we're open is {spoken_day(next_open)}. "

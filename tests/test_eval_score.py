@@ -139,6 +139,13 @@ def test_tomorrow_on_a_weekend_is_excluded():
         "tomorrow is Saturday: closed"
 
 
+def test_tomorrow_on_a_public_holiday_is_excluded():
+    # D-041: not "already taken (demo booking)", and not a failed booking.
+    sun = date(2026, 12, 27)
+    assert bookable({"day": "tomorrow", "time": "09:00", "booked": True}, sun, lambda d, t: False) == \
+        "tomorrow is Monday 28 December: closed (Boxing Day public holiday)"
+
+
 def test_a_slot_held_by_a_demo_booking_is_excluded():
     taken = lambda d, t: not (d == date(2026, 12, 22) and t == time(14, 30))
     assert bookable(BOOK_TUE, THU, taken) == "Tuesday 22 December 14:30 already taken (demo booking)"

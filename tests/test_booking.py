@@ -406,12 +406,23 @@ def test_spell_lines_ask_for_the_surname_or_the_name_and_differ_when_asked_again
 def test_day_reason_says_closed_or_too_far_and_none_for_open_days():
     from datetime import datetime, timedelta
     from clinic_voice.appointments import TZ, day_reason
-    now = datetime(2026, 12, 25, 17, 0, tzinfo=TZ)            # a Friday, after hours
-    assert day_reason(date(2026, 12, 26), now) == "closed"    # Saturday
-    assert day_reason(date(2026, 12, 27), now) == "closed"    # Sunday
-    assert day_reason(date(2026, 12, 28), now) is None        # Monday
-    assert day_reason(date(2026, 12, 25) + timedelta(days=63), now) == "too_far"
-    assert day_reason(date(2026, 12, 25), now) is None        # today: a time may pass, not the day
+    now = datetime(2026, 12, 18, 17, 0, tzinfo=TZ)            # a Friday, after hours
+    assert day_reason(date(2026, 12, 19), now) == "closed"    # Saturday
+    assert day_reason(date(2026, 12, 20), now) == "closed"    # Sunday
+    assert day_reason(date(2026, 12, 21), now) is None        # Monday
+    assert day_reason(date(2026, 12, 18) + timedelta(days=63), now) == "too_far"
+    assert day_reason(date(2026, 12, 18), now) is None        # today: a time may pass, not the day
+
+
+def test_day_reason_says_holiday_for_a_weekday_public_holiday():
+    from datetime import datetime
+    from clinic_voice.appointments import TZ, day_reason
+    now = datetime(2026, 12, 24, 10, 0, tzinfo=TZ)            # Thursday
+    assert day_reason(date(2026, 12, 25), now) == "holiday"   # Christmas Day, a Friday
+    assert day_reason(date(2026, 12, 26), now) == "closed"    # Boxing Day on a Saturday: just closed
+    assert day_reason(date(2026, 12, 28), now) == "holiday"   # the additional day for Boxing Day
+    assert day_reason(date(2026, 12, 29), now) is None
+    assert day_reason(date(2027, 1, 1), now) == "holiday"
 
 
 # D-038: a spelling that changes the heard name is said back first.
@@ -447,3 +458,13 @@ def test_an_unclear_answer_to_the_letters_counts_as_no():
 def test_letters_said_back_one_by_one():
     from clinic_voice.prompts import letters_line
     assert letters_line("Nguyen") == "I have N, G, U, Y, E, N. Is that right?"
+
+
+def test_the_day_list_tags_public_holidays_closed():
+    # D-041: Sunday 27 December 2026; tomorrow is the Boxing Day holiday.
+    from datetime import date
+    p = system_prompt(date(2026, 12, 27))
+    assert "Monday 28 December = 2026-12-28 (tomorrow, closed, public holiday)" in p
+    assert "Tuesday 29 December = 2026-12-29\n" in p
+    assert "Friday 1 January = 2027-01-01 (closed, public holiday)" in p
+    assert "Saturday 2 January = 2027-01-02 (closed)" in p

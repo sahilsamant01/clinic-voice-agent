@@ -120,3 +120,49 @@ def test_no_slot_runs_past_closing():
     slots = slots_on(TUE)
     assert len(slots) == 16
     assert (slots[-1] + SLOT).time() == CLOSE
+
+
+# --- D-041: public holidays are closed days ---
+
+from clinic_voice.appointments import HOLIDAYS, HOLIDAYS_UNTIL, holiday_name, holidays_cover, is_open, slots_on  # noqa: E402
+
+BOXING_MON = date(2026, 12, 28)   # the additional day for Boxing Day (a Saturday)
+
+
+def test_a_weekday_holiday_has_no_slots_and_check_says_holiday(store):
+    assert store.free_slots(BOXING_MON, NOW) == []
+    assert slots_on(BOXING_MON) == []          # not just filtered out by check()
+    assert store.check(at(BOXING_MON, 10), NOW) == "holiday"
+    with pytest.raises(Refused) as exc:
+        store.book(at(BOXING_MON, 10), "Priya Shah", NOW)
+    assert exc.value.reason == "holiday"
+    assert len(store.free_slots(date(2026, 12, 29), NOW)) == 16   # the Tuesday after is open
+
+
+def test_holiday_names_only_for_weekdays():
+    assert holiday_name(BOXING_MON) == "Boxing Day"
+    assert holiday_name(date(2027, 1, 1)) == "New Year's Day"
+    assert holiday_name(date(2026, 12, 26)) is None       # Boxing Day itself is a Saturday: just closed
+    assert holiday_name(date(2026, 12, 29)) is None
+    assert not is_open(BOXING_MON) and not is_open(date(2026, 12, 26)) and is_open(date(2026, 12, 29))
+
+
+def test_the_list_is_whole_years_up_to_its_end():
+    assert all(d <= HOLIDAYS_UNTIL for d in HOLIDAYS)
+    assert {d.year for d in HOLIDAYS} == {2026, 2027}
+    assert date(2026, 8, 3) not in HOLIDAYS                # the Bank Holiday is not a public holiday
+
+
+def test_holidays_cover_says_when_the_list_runs_short():
+    assert holidays_cover(datetime(2026, 12, 27, 10, 0, tzinfo=TZ))
+    assert holidays_cover(datetime(2027, 11, 1, 10, 0, tzinfo=TZ))        # 60 days on: 31 December
+    assert not holidays_cover(datetime(2027, 11, 2, 10, 0, tzinfo=TZ))
+
+
+def test_seed_demo_skips_holidays(store):
+    # Thursday 24 December: the next five open days skip Christmas Day,
+    # the weekend, Boxing Day's Monday and New Year's Day (startup crashed here).
+    n = seed_demo(store, datetime(2026, 12, 24, 8, 0, tzinfo=TZ))
+    assert n > 0
+    for d in (date(2026, 12, 25), BOXING_MON, date(2027, 1, 1)):
+        assert store.bookings_on(d) == []

@@ -214,8 +214,14 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    next open day (the model's day not taken); a weekend note names
    tomorrow too. 628 tests pass. short-answers books only on a Mon-Thu
    run now.
-   NEXT: a full scripted run of D-038 to D-040. Rerun before quoting numbers again (paid, ask
-   first; keep the Mac awake: it slept mid-command on 12-26).
+   D-041: NSW public holidays (2026-2027 list in appointments.py) are
+   closed days: no slots, code's line names the holiday, notes and the
+   day list say so, the scorer excludes them. Startup no longer crashes
+   seeding demo bookings on a holiday. A startup warning from 2 November
+   2027: add 2028's dates from nsw.gov.au. 643 tests pass.
+   NEXT: a full scripted run of D-038 to D-041, Tuesday 29 to Thursday
+   31 December Sydney time (Monday 28 is a holiday; Friday 1 January too).
+   Paid, ask first; keep the Mac awake: it slept mid-command on 12-26.
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

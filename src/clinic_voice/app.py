@@ -12,7 +12,7 @@ import httpx
 from fastapi import FastAPI, WebSocket
 from fastapi.staticfiles import StaticFiles
 
-from clinic_voice.appointments import Appointments, seed_demo
+from clinic_voice.appointments import HOLIDAYS_UNTIL, Appointments, holidays_cover, seed_demo
 from clinic_voice.booking import clinic_now
 from clinic_voice.config import Settings, get_settings
 from clinic_voice.latency import LatencyLog
@@ -87,6 +87,10 @@ async def lifespan(app: FastAPI):
     app.state.latency_log = LatencyLog(settings.latency_log_path)
     app.state.appointments = Appointments(settings.bookings_path)
     seed_demo(app.state.appointments, clinic_now())  # a few taken slots, once
+    if not holidays_cover(clinic_now()):
+        # D-041: past this date public holidays would be booked like any weekday.
+        log.warning("public holiday list ends %s, inside the booking window: add next year's dates",
+                    HOLIDAYS_UNTIL.isoformat())
     # One HTTP client for the process: LLM requests reuse its connections.
     app.state.http = httpx.AsyncClient()
     yield

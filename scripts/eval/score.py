@@ -10,6 +10,7 @@ calls.json gives each call an "expect": {"name", "day", "time"}.
 import re
 from datetime import date, time, timedelta
 
+from clinic_voice.appointments import holiday_name
 from clinic_voice.latency_report import percentile
 
 FIELDS = ("name", "day", "time")
@@ -96,6 +97,8 @@ def bookable(expect: dict, today: date, is_free) -> str | None:
     d, t = _expected_date(expect["day"], today), time.fromisoformat(expect["time"])
     if d.weekday() >= 5:
         return f"{expect['day']} is {d:%A}: closed"
+    if name := holiday_name(d):   # D-041
+        return f"{expect['day']} is {d:%A} {d.day} {d:%B}: closed ({name} public holiday)"
     if not is_free(d, t):
         return f"{d:%A} {d.day} {d:%B} {expect['time']} already taken (demo booking)"
     return None

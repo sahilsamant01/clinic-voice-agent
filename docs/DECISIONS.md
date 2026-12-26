@@ -2153,3 +2153,70 @@ recur; 2/5 named Monday at all), new note 5/5 named Monday 28 December
 as the next open day, 4/5 said tomorrow is closed too, 0/5 called it
 tomorrow. So the new note is clearer, but the replay can't show it fixed
 a slip it couldn't reproduce.
+
+## D-041 Public holidays are closed days (2026-12-27)
+
+**Problem.** The calendar knew only weekends. Monday 28 December 2026 is
+a NSW public holiday (the additional day for Boxing Day, a Saturday).
+On Sunday 27 December the agent would have booked it, D-040's line would
+have said "The next day we're open is Monday 28 December", the weekend
+note "Tomorrow, Monday 28 December, it is open", and the model's day
+list didn't mark it closed. Found while checking dates for the next
+paid run, not in a call.
+
+**Decision.**
+1. A fixed list of NSW public holidays with names in appointments.py,
+   2026 and 2027, copied from nsw.gov.au/about-nsw/public-holidays
+   (updated 2026-12-15). An additional day carries the holiday's name
+   ("Boxing Day"). The Bank Holiday is left out: not a public holiday.
+2. The calendar refuses them: no slots, check() gives a new reason code
+   "holiday", and day_reason too. A holiday on a weekend stays "closed".
+   Everything built on free slots skips holidays with no other change
+   (the note's next free times, D-040's next open day), and D-037 clears
+   a holiday the model picks.
+3. D-040's code-owned line names it: "Sorry, the clinic is closed on
+   Monday 28 December for the Boxing Day public holiday. The next day
+   we're open is Tuesday 29 December. Would that suit you, or would you
+   like another day?" Log: day_unbookable=holiday.
+4. Notes: a holiday asked for says "closed for the Boxing Day public
+   holiday". The closed-today note covers holidays and checks tomorrow
+   against the calendar instead of assuming a weekday is open: "closed
+   today (Sunday) and tomorrow (Monday 28 December, Boxing Day public
+   holiday). The next day it is open is Tuesday 29 December; that is not
+   tomorrow." The day list tags a holiday "(closed, public holiday)".
+5. The eval scorer reports a scripted day that is a holiday as "closed
+   (Boxing Day public holiday)", not a failed booking or "already taken".
+6. The server logs a warning at startup when the list doesn't reach 60
+   days ahead (from 2 November 2027).
+
+**Found on the way.** Demo bookings at startup took "the next five
+working days" by weekday only; on a holiday slots_on is empty, so the
+server would have crashed at startup. They now skip holidays.
+
+**Rejected.** The `holidays` package (a dependency to trust; a clinic
+wants its own closures in the same place anyway). A holiday API
+(network, maybe paid). Working dates out from rules (Easter and the
+additional-day rules are where mistakes hide; the government publishes
+the dates).
+
+**Not in this change.** Local public holidays in regional NSW and the
+clinic's own closure days: both fit the same list later.
+
+**Tests.** Two tests used the real clock and broke because "tomorrow"
+(Sydney) is now the holiday: one is pinned to a fixed Wednesday, the
+other's expected line knows holidays. A day_reason test moved off
+Christmas week.
+
+**Checked (2026-12-27).** 15 new tests: the calendar refuses 28
+December and books the 29th; holiday names only on weekdays; the list's
+years and no Bank Holiday; the startup warning's date (on, and one day
+before); demo bookings from Christmas Eve skip the holidays; the day
+list; the scorer; the notes on Sunday 27th, on the holiday itself, for
+"Monday" asked, and New Year's Day skipped in the next free times; the
+line's wording; "Monday please." on Sunday 27th gets code's holiday line
+offering Tuesday 29th (day_unbookable=holiday, model's day not taken);
+startup warns in November 2027 and not now. A breakage check of 17
+deliberate faults: 16 caught; the miss (slots_on giving slots on a
+holiday, hidden because check() also refuses them) now has a direct
+test and is caught. 643 tests pass. No paid calls: code says these
+lines itself.

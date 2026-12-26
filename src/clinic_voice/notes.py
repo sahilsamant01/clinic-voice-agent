@@ -7,7 +7,7 @@ from a date. A time is called free or taken only after code checked it.
 """
 from datetime import date, datetime, time, timedelta
 
-from clinic_voice.appointments import SLOT, Appointments, TZ, day_reason
+from clinic_voice.appointments import SLOT, Appointments, TZ, day_reason, holiday_name, is_open
 from clinic_voice.booking import BookingState, day_from_words, sayable_name, time_asked, time_from_words, today_named
 
 NEXT_DAYS = 3        # with no day known: this many open days, first free run of morning and afternoon
@@ -18,6 +18,7 @@ _WHY = {
     "off_boundary": "Appointments start on the hour or half hour.",
     "past": "{t} on {d} has already passed.",
     "too_far": "{d} is too far ahead to book.",
+    "holiday": "{d} is a public holiday; the clinic is closed.",
     "taken": "{t} on {d} is taken.",
 }
 
@@ -81,8 +82,9 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
     unbookable = None
     if day and (why := day_reason(day, now)):
         unbookable = f"- The caller asked for {spoken_day(day)}: " + (
-            f"the clinic is closed on {day:%A}s; open Monday to Friday, 9 am to 5 pm."
-            if why == "closed" else "that is too far ahead to book.")
+            f"the clinic is closed on {day:%A}s; open Monday to Friday, 9 am to 5 pm." if why == "closed"
+            else f"the clinic is closed for the {holiday_name(day)} public holiday." if why == "holiday"
+            else "that is too far ahead to book.")
         day = None
     # D-034: a clear time in the caller's words is checked now, so the note
     # says "9 am ... is free" instead of the model offering a menu of times.
@@ -100,16 +102,18 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
     ]
     if unbookable:
         lines.append(unbookable)
-    if day is None and today.weekday() >= 5:
+    if day is None and not is_open(today):
         # D-028, D-040: tomorrow named too; the model called Monday "tomorrow" on a Saturday.
+        # D-041: a public holiday is closed too, today or tomorrow.
         tomorrow = today + timedelta(days=1)
-        if tomorrow.weekday() >= 5:
-            next_open = today + timedelta(days=7 - today.weekday())
-            lines.append(f"- The clinic is closed today ({today:%A}) and tomorrow ({tomorrow:%A}). The next "
-                         f"day it is open is {spoken_day(next_open)}; that is not tomorrow.")
-        else:
-            lines.append(f"- The clinic is closed today ({today:%A}). "
+        if is_open(tomorrow):
+            lines.append(f"- The clinic is closed today ({_closed_label(today)}). "
                          f"Tomorrow, {spoken_day(tomorrow)}, it is open.")
+        else:
+            next_open = next(today + timedelta(days=n) for n in range(2, 15) if is_open(today + timedelta(days=n)))
+            lines.append(f"- The clinic is closed today ({_closed_label(today)}) and tomorrow "
+                         f"({_closed_label(tomorrow)}). The next day it is open is "
+                         f"{spoken_day(next_open)}; that is not tomorrow.")
     if day is None and today_named(caller_text, today):
         # D-032: code writes both choices; the model asked "Which Monday?" vaguely.
         lines.append(f"- The caller named today's weekday. Ask whether they mean today, "
@@ -121,6 +125,12 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
     lines.append(f"- Ask next for: the {needed[0]}." if needed
                  else "- Ask next for: nothing; don't ask for more details.")
     return "\n".join(lines)
+
+
+def _closed_label(d: date) -> str:
+    """D-041: a weekend is its weekday; a holiday says which one."""
+    name = holiday_name(d)
+    return f"{spoken_day(d)}, {name} public holiday" if name else f"{d:%A}"
 
 
 def _calendar_lines(day, when, days, appointments, now) -> list[str]:
