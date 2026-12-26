@@ -106,6 +106,17 @@ def readback_line(name: str, day, at) -> str:
     return f"Just to check: {name}, {spoken_day(day)} at {spoken_time(at)}. Shall I book that?"
 
 
+def closed_day_line(day, next_open) -> str:
+    """D-040: code's answer when the caller asks for a day the clinic is
+    closed: the model ignored the note and picked another day itself."""
+    from clinic_voice.notes import spoken_day
+    line = f"Sorry, the clinic is closed on {day:%A}s. We're open Monday to Friday. "
+    if next_open is None:
+        return line + "Which day would suit you?"
+    return line + (f"The next day we're open is {spoken_day(next_open)}. "
+                   "Would that suit you, or would you like another day?")
+
+
 def spell_line(name: str, again: bool = False) -> str:
     """D-036: code asks for the spelling; the surname, or the whole name if one word."""
     which = "your surname" if len(name.split()) > 1 else "your name"

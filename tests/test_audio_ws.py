@@ -2807,3 +2807,79 @@ def test_a_switch_while_a_turn_waits_asks_the_new_stream_for_its_text(client, st
         assert hang_up(ws) == 1000
     turn = next(m for m in msgs if m["type"] == "turn" and m["turn"] == 2)
     assert turn["text"] == "thursday please"
+
+
+
+# --- D-040: code says the closed-day line and offers the next open day ---
+
+from datetime import time as time_of  # noqa: E402
+from clinic_voice.prompts import closed_day_line  # noqa: E402
+
+
+def test_closed_day_line_wording():
+    assert closed_day_line(date(2026, 12, 19), date(2026, 12, 21)) == (
+        "Sorry, the clinic is closed on Saturdays. We're open Monday to Friday. "
+        "The next day we're open is Monday 21 December. Would that suit you, or would you like another day?")
+    assert closed_day_line(date(2026, 12, 19), None) == (
+        "Sorry, the clinic is closed on Saturdays. We're open Monday to Friday. Which day would suit you?")
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_a_closed_tomorrow_gets_codes_line_and_the_models_day_is_not_taken(client, stt, vad, llm,
+                                                                          monkeypatch, caplog):
+    # short-answers, 2026-12-26: "Tomorrow." was a Sunday; the model picked
+    # Monday itself and asked for a time.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    _friday_evening(monkeypatch)    # tomorrow: Saturday 19; next open: Monday 21
+    llm["kwargs"] = {"pieces_by_call": [_reply("What time on Monday?", None, date(2026, 12, 21))]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["Tomorrow."]}
+    done = _turns(client, 1)
+    assert done[1]["text"] == closed_day_line(date(2026, 12, 19), date(2026, 12, 21))
+    assert done[1]["by"] == "code"
+    assert "turn 1 day_unbookable=closed" in caplog.text
+    # Monday not taken (the caller didn't choose it), and code didn't fill the Saturday either.
+    assert "turn 1 facts ok; date_by=none; time_by=none; known name=False date=False" in caplog.text
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_yes_to_the_offered_day_takes_it(client, stt, vad, llm, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    _friday_evening(monkeypatch)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Closed.", None, None),
+                                        _reply("What time on Monday?", None, date(2026, 12, 21))]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Saturday please.", "Yes, Monday's fine."]}
+    done = _turns(client, 2)
+    assert done[1]["by"] == "code" and done[2]["text"] == "What time on Monday?"
+    assert "turn 2 facts ok; date_by=model; time_by=none; known name=False date=True" in caplog.text
+    # The model saw code's offer in the history, so the yes is to Monday.
+    second = llm["made"][0].calls[1]
+    assert any("The next day we're open is Monday 21 December" in m["content"] for m in second)
+
+
+@pytest.mark.settings(speculative_start=False)
+def test_an_open_day_gets_the_models_reply(client, stt, vad, llm, monkeypatch):
+    _friday_evening(monkeypatch)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Monday it is.", None, date(2026, 12, 21))]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["Monday please."]}
+    done = _turns(client, 1)
+    assert done[1]["text"] == "Monday it is." and done[1].get("by") != "code"
+
+
+
+@pytest.mark.settings(**B4)
+def test_a_closed_day_said_at_the_read_back_is_left_to_the_read_back(client, stt, vad, llm, monkeypatch):
+    # While a read-back waits, "Saturday?" is an answer to it (unclear: asked
+    # again), not a new request that would leave the read-back hanging.
+    _friday_evening(monkeypatch)
+    monday, ten = date(2026, 12, 21), time_of(10, 0)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priya Shah", monday, ten),
+                                        _reply("Okay.", "Priya Shah", monday, ten)]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Priya Shah, Monday at ten.", "Saturday?"]}
+    done = _turns(client, 2)
+    assert done[1]["text"] == readback_line("Priya Shah", monday, ten)
+    from clinic_voice.prompts import ASK_AGAIN
+    assert done[2]["text"] == ASK_AGAIN   # the read-back asked again, not the closed-day line

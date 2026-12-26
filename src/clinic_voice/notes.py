@@ -101,7 +101,15 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
     if unbookable:
         lines.append(unbookable)
     if day is None and today.weekday() >= 5:
-        lines.append(f"- The clinic is closed today ({today:%A}).")  # D-028
+        # D-028, D-040: tomorrow named too; the model called Monday "tomorrow" on a Saturday.
+        tomorrow = today + timedelta(days=1)
+        if tomorrow.weekday() >= 5:
+            next_open = today + timedelta(days=7 - today.weekday())
+            lines.append(f"- The clinic is closed today ({today:%A}) and tomorrow ({tomorrow:%A}). The next "
+                         f"day it is open is {spoken_day(next_open)}; that is not tomorrow.")
+        else:
+            lines.append(f"- The clinic is closed today ({today:%A}). "
+                         f"Tomorrow, {spoken_day(tomorrow)}, it is open.")
     if day is None and today_named(caller_text, today):
         # D-032: code writes both choices; the model asked "Which Monday?" vaguely.
         lines.append(f"- The caller named today's weekday. Ask whether they mean today, "

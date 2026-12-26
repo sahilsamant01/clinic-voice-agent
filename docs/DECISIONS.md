@@ -2092,3 +2092,64 @@ closes. Two step-1 tests now run with reconnect off, so they test step 1
 alone. A breakage check of 14 deliberate faults: 13 caught; the missed
 one (no Finalize to the new stream when a turn is waiting) now has its
 own test and is caught. 622 tests pass. Not yet in a scripted run.
+
+## D-040 Code says the closed-day line (2026-12-27)
+
+**Problem.** In the 12-26 run (a Saturday):
+- short-answers: the caller said "Tomorrow." (Sunday). The note said "The
+  caller asked for Sunday 27 December: the clinic is closed on Sundays".
+  The model ignored it, picked Monday itself ("What time would you like
+  on Monday 28 December?") and code took the model's day (date_by=model
+  from then on). The caller never chose Monday; only the read-back could
+  have caught it.
+- off-topic: the note said only "closed today (Saturday)"; the model
+  offered "tomorrow, Monday 28 December". Tomorrow was Sunday.
+
+**Decision.**
+1. When the caller's own words name a closed day (code's day reader,
+   D-023), code answers instead of the model: "Sorry, the clinic is
+   closed on Sundays. We're open Monday to Friday. The next day we're
+   open is Monday 28 December. Would that suit you, or would you like
+   another day?" The next open day is the first offered day after the
+   asked one with free times; with none, the line asks "Which day would
+   suit you?". The model's day for that turn is not taken, and code does
+   not fill the closed day either. The model is still asked for the
+   turn's other details; only its words and its day are not used. The
+   line goes into the history, so a "yes" next turn is to that day. Not
+   while a read-back waits: then "Saturday?" is an answer to the
+   read-back (asked again). Logs: day_unbookable=closed, "closed day:
+   code offers the next open day".
+2. When the clinic is closed today, the note names tomorrow too: on a
+   Saturday "closed today (Saturday) and tomorrow (Sunday). The next day
+   it is open is Monday 28 December; that is not tomorrow."; on a Sunday
+   "closed today (Sunday). Tomorrow, Monday 28 December, it is open."
+
+**Not in this change.** A too-far day: code's day reader only reads days
+up to a week ahead, so a caller's words can't give one; a too-far day
+from the model is still cleared by D-037.
+
+**Rejected.** Only rewording the note for case 1 (the note already said
+"closed" and was ignored). Refusing the model's days altogether (too
+broad: it reads days code can't yet). Skipping the Groq request on a
+closed-day turn (it still fills the turn's other details).
+
+**Scripted calls.** short-answers says "Tomorrow." then "Nine.". Run on
+a Friday, Saturday or Sunday, code now says "closed", and the fixed
+"Nine." doesn't answer it, so that call books only on a Monday to
+Thursday run. It already depended on the weekday.
+
+**Checked (2026-12-27).** 6 new tests (the line's wording, with and
+without a next day; a closed "tomorrow" gets code's line and neither the
+model's Monday nor code's Saturday is taken; "yes" next turn takes the
+offered day, and the model saw the offer; an open day still gets the
+model's reply; "Saturday?" at a read-back is left to the read-back) and
+the weekend note test rewritten, plus a Sunday note test. A breakage
+check of 13 deliberate faults: 11 caught; the two missed (code filling
+the closed day, which D-037 then cleared but logged as date_by=code; the
+line said over a read-back) now have tests, and are caught. 628 tests
+pass. Groq replay of the off-topic first turn (Saturday 26 December, 10
+requests): old note 0/5 called Monday "tomorrow" (the slip didn't
+recur; 2/5 named Monday at all), new note 5/5 named Monday 28 December
+as the next open day, 4/5 said tomorrow is closed too, 0/5 called it
+tomorrow. So the new note is clearer, but the replay can't show it fixed
+a slip it couldn't reproduce.

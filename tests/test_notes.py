@@ -227,8 +227,17 @@ def test_after_booking(cal):
 def test_a_closed_today_is_said_before_the_next_free_times(cal):
     sat_now = datetime(2026, 12, 19, 10, 0, tzinfo=TZ)
     n = clinic_note(BookingState(), "", SAT, set(offered_days(SAT)), cal, sat_now)
-    assert "The clinic is closed today (Saturday)." in n
+    # D-040: tomorrow is named too, and the next open day is not "tomorrow".
+    assert ("- The clinic is closed today (Saturday) and tomorrow (Sunday). The next day it is open "
+            "is Monday 21 December; that is not tomorrow.") in n
     assert n.index("closed today") < n.index("Next free times: Monday 21 December")
+
+
+def test_on_a_sunday_the_note_says_monday_is_tomorrow(cal):
+    sun = date(2026, 12, 20)
+    sun_now = datetime(2026, 12, 20, 10, 0, tzinfo=TZ)
+    n = clinic_note(BookingState(), "", sun, set(offered_days(sun)), cal, sun_now)
+    assert "- The clinic is closed today (Sunday). Tomorrow, Monday 21 December, it is open." in n
 
 
 def test_an_open_today_says_nothing_about_closing(cal):

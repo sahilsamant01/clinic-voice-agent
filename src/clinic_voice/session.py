@@ -68,7 +68,7 @@ from clinic_voice.notes import clinic_note
 from clinic_voice.prompts import (
     ASK_AGAIN, BUSY_GOODBYE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, MISSED_AGAIN_LINE,
     MISSED_LINE, ONE_PER_CALL,
-    RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, letters_line, readback_line, spell_line, system_prompt,
+    RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, closed_day_line, letters_line, readback_line, spell_line, system_prompt,
 )
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
@@ -271,6 +271,7 @@ class CallSession:
         self.reconnect: tuple[float, SttClient, asyncio.Task] | None = None  # resume_s, stream, connect
         self.stt_offset_s = 0.0      # D-039: call time where the current stream's audio starts
         self.stt_reconnects = 0
+        self.closed_asked = None     # D-040: a closed day the caller named this turn
         self.reconnect_tries = 0     # D-039: failed ones count too, toward MAX_RECONNECTS
         self.resent_s = 0.0
         self.finals_n = 0          # finals received this call
@@ -861,6 +862,12 @@ class CallSession:
             return None
         if b.callback:
             return None         # D-028: no read-back or booking after the call-back line
+        if self.closed_asked and not b.pending:
+            now = clinic_now()
+            next_open = next((d for d in sorted(self.days)
+                              if d > self.closed_asked and self.appointments.free_slots(d, now)), None)
+            log.info("turn %d closed day: code offers the next open day", number)
+            return closed_day_line(self.closed_asked, next_open)
         if b.pending:
             if said_callback and now_details == b.pending:
                 # Same details plus a call-back line: book nothing this turn.
@@ -928,7 +935,17 @@ class CallSession:
         if status != "fallback":  # the rejection was already counted as invalid
             self.booking.count(status)
         date_by = "model" if facts.date else "none"
-        if facts.date is None:
+        self.closed_asked = None
+        if self.appointments is not None:
+            # D-040: the caller named a day the clinic is closed: code answers,
+            # and the model's day is not taken (it picked Monday for "tomorrow").
+            now = clinic_now()
+            asked = day_from_words(caller_text, now.date(), self.days, True)
+            if asked and day_reason(asked, now) == "closed":
+                self.closed_asked = asked
+                facts, date_by = replaced(facts, date=None), "none"
+                log.info("turn %d day_unbookable=closed", number)
+        if facts.date is None and self.closed_asked is None:
             # D-023: the model left the day blank; take it from the caller's
             # own words when they are clear. Never overrides the model.
             now = clinic_now()
