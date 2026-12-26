@@ -43,9 +43,11 @@ class FakeStt:
     """Stands in for DeepgramStream. Emits `script` once audio starts."""
 
     def __init__(self, script=(), connect_error=False, drop_after_first_frame=False,
-                 final_on_finalize=None, confidences=None, at_frame=None):
+                 final_on_finalize=None, confidences=None, at_frame=None, on_close=(), connect_s=0.0):
         self.script = list(script)
         self.at_frame = dict(at_frame or {})  # D-039: frame number -> results sent then
+        self.on_close = list(on_close)        # D-039: results still sent as it closes
+        self.connect_s = connect_s            # D-039: how long connecting takes
         # text, None = never answer, or a list: one answer per Finalize, in order
         self.final_on_finalize = final_on_finalize
         self.confidences = confidences or {}  # D-030: word -> confidence; others 0.99
@@ -60,6 +62,8 @@ class FakeStt:
         if self.connect_error:
             raise SttError("deepgram refused: HTTP 401")
         self._queue = asyncio.Queue()  # created inside the app's event loop
+        if self.connect_s:
+            await asyncio.sleep(self.connect_s)
 
     async def send_audio(self, frame):
         self.frames.append(frame)
@@ -96,6 +100,10 @@ class FakeStt:
             yield item
 
     async def close(self):
+        if not self.closed and hasattr(self, "_queue"):
+            for t in self.on_close:
+                self._queue.put_nowait(t)
+            self._queue.put_nowait(None)  # like a real socket: results end once closed
         self.closed = True
 
     def lag_summary(self):
@@ -110,7 +118,9 @@ class FakeSttFactory:
         self.made: list[FakeStt] = []
 
     def __call__(self, settings):
-        fake = FakeStt(**self.kwargs)
+        # D-039: a list gives each new stream its own settings (a reconnect makes a second)
+        kwargs = self.kwargs[len(self.made)] if isinstance(self.kwargs, list) else self.kwargs
+        fake = FakeStt(**kwargs)
         self.made.append(fake)
         return fake
 
@@ -1458,7 +1468,7 @@ def test_slow_retries_are_in_the_call_summary_and_eval_state(client, stt, vad, l
 
     monkeypatch.setattr(FakeLlm, "stream", stream_counting_a_retry)
     one_turn_call(client)
-    assert "slow_retries=1 stt_behind=0 late_dropped=0 groq=" in caplog.text
+    assert "slow_retries=1 stt_behind=0 late_dropped=0 stt_reconnects=0 resent_s=0.0 groq=" in caplog.text
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
     assert row["slow_retries"] == 1
 
@@ -2633,7 +2643,7 @@ def test_text_a_little_behind_is_still_used(client, stt, vad, llm):
     assert [m for m in msgs if m["type"] == "reply_done"][-1]["text"] != MISSED_LINE
 
 
-@pytest.mark.settings(max_recording_seconds=10)
+@pytest.mark.settings(max_recording_seconds=10, stt_reconnect=False)   # step 1 on its own
 def test_late_text_for_a_missed_turn_is_not_the_next_turns(client, stt, vad, llm, caplog):
     caplog.set_level(logging.INFO, logger="clinic_voice")
     # Turn 1 (speech ~0.1-1.1 s): only live text for its start, so it is
@@ -2665,7 +2675,7 @@ def test_behind_check_can_be_turned_off(client, stt, vad, llm):
     assert [m for m in msgs if m["type"] == "reply_done"][-1]["text"] != MISSED_LINE
 
 
-@pytest.mark.settings(max_recording_seconds=10, eval_state_path="EVAL_TMP")
+@pytest.mark.settings(max_recording_seconds=10, eval_state_path="EVAL_TMP", stt_reconnect=False)
 def test_missed_and_dropped_counts_in_summary_and_eval_state(client, stt, vad, llm, tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="clinic_voice")
     late = Transcript("book me", is_final=True, speech_final=False, start=0.0, duration=0.4)
@@ -2673,12 +2683,12 @@ def test_missed_and_dropped_counts_in_summary_and_eval_state(client, stt, vad, l
     stt.kwargs = {"script": [interim("book me")], "final_on_finalize": None,
                   "at_frame": {100: [late], 140: [own]}}
     _late_call(client, vad, 2)
-    assert "stt_behind=1 late_dropped=1 groq=" in caplog.text
+    assert "stt_behind=1 late_dropped=1 stt_reconnects=0 resent_s=0.0 groq=" in caplog.text
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
     assert row["stt_behind"] == 1
 
 
-@pytest.mark.settings(max_recording_seconds=10)
+@pytest.mark.settings(max_recording_seconds=10, stt_reconnect=False)   # step 1 on its own
 def test_a_good_turn_between_misses_starts_the_count_again(client, stt, vad, llm):
     own = Transcript("thursday please", is_final=True, speech_final=False, start=1.7, duration=1.2)
     stt.kwargs = {"script": [interim("book me")], "final_on_finalize": None, "at_frame": {140: [own]}}
@@ -2687,3 +2697,113 @@ def test_a_good_turn_between_misses_starts_the_count_again(client, stt, vad, llm
     assert done[1] == MISSED_LINE
     assert done[2] not in (MISSED_LINE, MISSED_AGAIN_LINE)   # heard: the model answers
     assert done[3] == MISSED_LINE                             # first miss again, not the second line
+
+
+
+# --- D-039 step 2: a missed turn reconnects Deepgram ---
+
+STALLED = {"script": [interim("book me")], "final_on_finalize": None}
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_a_missed_turn_switches_to_a_new_stream_that_hears_the_next(client, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    stt.kwargs = [STALLED, {"final_on_finalize": "thursday please"}]
+    msgs = _late_call(client, vad, 2)
+    done = {m["turn"]: m["text"] for m in msgs if m["type"] == "reply_done"}
+    turns = {m["turn"]: m["text"] for m in msgs if m["type"] == "turn"}
+    assert done[1] == MISSED_LINE
+    assert turns[2] == "thursday please" and done[2] not in (MISSED_LINE, MISSED_AGAIN_LINE)
+    old, new = stt.made
+    assert old.closed
+    # The new stream got the audio since the missed turn ended (~0.6 s of
+    # quiet after it), then turn 2 itself: more frames than turn 2 alone,
+    # but not the missed turn again.
+    assert len(LONG_SPEECH) < len(new.frames) < len(LONG_SPEECH) * 2
+    assert "stt reconnected (1)" in caplog.text
+    assert "stt_reconnects=1" in caplog.text
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_new_stream_times_are_moved_to_the_calls_time(client, stt, vad, llm, caplog):
+    # The new stream counts from zero; turn 2 ends ~2.8 s into the call. Its
+    # final covers only the new stream's own audio (from ~1.1 s), so without
+    # the offset it would fall short and turn 2 would be missed too.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    stt.kwargs = [STALLED, {"final_on_finalize": "thursday please"}]
+    msgs = _late_call(client, vad, 2)
+    assert "turn 2 stt behind" not in caplog.text
+    assert {m["turn"]: m["text"] for m in msgs if m["type"] == "turn"}[2] == "thursday please"
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_late_results_from_the_old_stream_are_ignored(client, stt, vad, llm):
+    stale = Transcript("stale words", is_final=True, speech_final=False, start=1.2, duration=0.3)
+    stt.kwargs = [{**STALLED, "on_close": [stale]}, {"final_on_finalize": "thursday please"}]
+    msgs = _late_call(client, vad, 2)
+    assert {m["turn"]: m["text"] for m in msgs if m["type"] == "turn"}[2] == "thursday please"
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_a_failed_reconnect_keeps_the_old_stream(client, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    stt.kwargs = [STALLED, {"connect_error": True}, STALLED]
+    msgs = _late_call(client, vad, 2)
+    done = {m["turn"]: m["text"] for m in msgs if m["type"] == "reply_done"}
+    assert done[2] == MISSED_AGAIN_LINE           # the call carries on
+    assert len(stt.made[0].frames) > len(LONG_SPEECH) * 1.5   # the old stream still gets the audio
+    assert "stt reconnect failed" in caplog.text
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_failed_reconnects_count_toward_the_limit(client, stt, vad, llm):
+    stt.kwargs = [STALLED, {"connect_error": True}, {"connect_error": True}, STALLED]
+    _late_call(client, vad, 4)
+    assert len(stt.made) == 3   # two failed tries, then no more
+
+
+@pytest.mark.settings(max_recording_seconds=10)
+def test_at_most_two_reconnects_a_call(client, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    stt.kwargs = [STALLED] * 4
+    _late_call(client, vad, 4)
+    assert len(stt.made) == 3          # the first stream and two reconnects
+    assert "stt_reconnects=2" in caplog.text
+
+
+@pytest.mark.settings(max_recording_seconds=10, stt_reconnect=False)
+def test_reconnect_can_be_turned_off(client, stt, vad, llm):
+    stt.kwargs = [STALLED, {"final_on_finalize": "thursday please"}]
+    _late_call(client, vad, 2)
+    assert len(stt.made) == 1
+
+
+@pytest.mark.settings(max_recording_seconds=10, eval_state_path="EVAL_TMP")
+def test_reconnects_in_eval_state(client, stt, vad, llm, tmp_path):
+    stt.kwargs = [STALLED, {"final_on_finalize": "thursday please"}]
+    _late_call(client, vad, 2)
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["stt_reconnects"] == 1
+
+
+
+@pytest.mark.settings(max_recording_seconds=10, finalize_timeout_ms=3000)
+def test_a_switch_while_a_turn_waits_asks_the_new_stream_for_its_text(client, stt, vad, llm):
+    # The new stream is ready only after turn 2 has ended and is waiting (its
+    # Finalize went to the stalled stream). The mic keeps sending quiet, as a
+    # real page does; the switch comes on those frames and must ask the new
+    # stream for final text, or turn 2 waits out and is missed too.
+    stt.kwargs = [STALLED, {"final_on_finalize": "thursday please", "connect_s": 0.4}]
+    vad["probs"] = LONG_SPEECH * 2 + [0.0] * 20
+    with connect(client) as ws:
+        ws.send_text(START)
+        greeting_heard(ws)
+        stream_frames(ws, len(LONG_SPEECH))
+        receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 1)
+        stream_frames(ws, len(LONG_SPEECH))   # turn 2 ends; the new stream is still connecting
+        time.sleep(0.6)
+        stream_frames(ws, 20)                 # quiet from the mic: the switch happens here
+        msgs = receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == 2)
+        assert hang_up(ws) == 1000
+    turn = next(m for m in msgs if m["type"] == "turn" and m["turn"] == 2)
+    assert turn["text"] == "thursday please"

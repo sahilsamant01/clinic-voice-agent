@@ -44,7 +44,7 @@ import logging
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from dataclasses import replace as replaced
 from datetime import datetime, timezone
@@ -89,6 +89,8 @@ MAX_FRAME_BYTES = BYTES_PER_SECOND
 FLUSH_TIMEOUT_S = 5.0
 # A final "covers" speech_end if it reaches within this much of it.
 COVER_TOLERANCE_S = 0.05
+MAX_RECONNECTS = 2        # D-039: per call, so a bad network can't run up a bill
+AUDIO_KEPT_S = 30.0       # D-039: recent audio kept for a new stream (~1 MB)
 
 # WebSocket close codes (RFC 6455)
 CLOSE_NORMAL = 1000
@@ -222,8 +224,10 @@ class CallSession:
         latency: LatencyLog,
         tts: TtsClient | None = None,
         appointments: Appointments | None = None,
+        stt_factory: Callable[[], SttClient] | None = None,
     ) -> None:
         self.ws = ws
+        self.stt_factory = stt_factory  # D-039: makes a fresh stream for a reconnect
         self.appointments = appointments
         # Booking, shadow mode (D-021): filled from each JSON reply's details.
         self.booking = BookingState()
@@ -263,6 +267,12 @@ class CallSession:
         self.stt_behind = 0          # D-039: turns answered "missed that" (Deepgram behind)
         self.missed_in_row = 0
         self.late_dropped = 0        # D-039: late pieces of text dropped (belonged to a missed turn)
+        self.recent_audio: deque[tuple[float, bytes]] = deque()  # D-039: (end_s, frame)
+        self.reconnect: tuple[float, SttClient, asyncio.Task] | None = None  # resume_s, stream, connect
+        self.stt_offset_s = 0.0      # D-039: call time where the current stream's audio starts
+        self.stt_reconnects = 0
+        self.reconnect_tries = 0     # D-039: failed ones count too, toward MAX_RECONNECTS
+        self.resent_s = 0.0
         self.finals_n = 0          # finals received this call
         self.last_final_at = 0.0   # when the latest final arrived (monotonic)
         self.early_finalizes = 0
@@ -385,9 +395,13 @@ class CallSession:
                 pending.append(self.stop_wait)
             if self.speech_task:
                 pending.append(self.speech_task)
+            if self.reconnect:  # D-039: a new stream still connecting
+                pending.append(self.reconnect[2])
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+            if self.reconnect:
+                await self.reconnect[1].close()
             await self.stt.close()
             if self.tts:
                 self.tts_summary = self.tts.summary()
@@ -395,9 +409,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d rate_limits=%d slow_retries=%d stt_behind=%d late_dropped=%d groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d rate_limits=%d slow_retries=%d stt_behind=%d late_dropped=%d stt_reconnects=%d resent_s=%.1f groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.rate_limits, self.llm.slow_retries, self.stt_behind, self.late_dropped, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
+                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.rate_limits, self.llm.slow_retries, self.stt_behind, self.late_dropped, self.stt_reconnects, self.resent_s, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -423,6 +437,7 @@ class CallSession:
                "groq_times": self.groq_times,  # D-033: ms only
                "slow_retries": self.llm.slow_retries,  # D-035
                "stt_behind": self.stt_behind,          # D-039
+               "stt_reconnects": self.stt_reconnects,  # D-039
                # D-026: what code actually booked (the details may change after)
                "booked_slot": {"name": b.booked[0], "date": b.booked[1].isoformat(),
                                "time": b.booked[2].strftime("%H:%M")} if b.booked else None}
@@ -452,7 +467,10 @@ class CallSession:
                 self._note_arrival(len(frame))
                 if self._audio_end_s[-1] * 1000 >= self.settings.greet_after_audio_ms:
                     self.mic_live.set()
+                if self.reconnect and self.reconnect[2].done():
+                    await self._switch_stream()  # D-039: between frames, so nothing is lost
                 await self.stt.send_audio(frame)  # Deepgram first: it's the slow path
+                self._keep_audio(frame)
                 for window_end_s, prob in self.vad.process(frame):
                     self.detector.agent_has_floor = self._agent_has_floor()
                     event = self.detector.feed(prob, window_end_s, self.vad.window_s)
@@ -581,6 +599,7 @@ class CallSession:
             self.missed_in_row += 1
             log.info("turn %d stt behind by %d ms; asked to repeat (%d in a row)",
                      turn.number, behind_s * 1000, self.missed_in_row)
+            self._start_reconnect(turn.speech_end_s)
             await self._code_line(turn.number, MISSED_LINE if self.missed_in_row == 1 else MISSED_AGAIN_LINE)
             return
         self.missed_in_row = 0
@@ -976,6 +995,56 @@ class CallSession:
         # its earlier replies as the JSON it is asked to write (D-021).
         self.history.append({"role": "assistant", "content": text, "details": self.booking.fields()})
 
+    def _keep_audio(self, frame: bytes) -> None:
+        """D-039: the last AUDIO_KEPT_S of audio, for a new stream to catch up on."""
+        end_s = self._audio_end_s[-1]
+        self.recent_audio.append((end_s, frame))
+        while self.recent_audio and self.recent_audio[0][0] < end_s - AUDIO_KEPT_S:
+            self.recent_audio.popleft()
+
+    def _start_reconnect(self, resume_s: float) -> None:
+        """D-039: Deepgram fell behind on a turn: open a fresh stream in the
+        background. The audio loop switches to it once it is connected."""
+        if (not self.settings.stt_reconnect or self.stt_factory is None or self.reconnect
+                or self.reconnect_tries >= MAX_RECONNECTS):
+            return
+        self.reconnect_tries += 1
+        try:
+            stream = self.stt_factory()
+        except Exception as e:  # a reconnect must never end the call
+            log.warning("stt reconnect failed: %s; keeping the old stream", type(e).__name__)
+            return
+        self.reconnect = (resume_s, stream, asyncio.create_task(stream.connect()))
+
+    async def _switch_stream(self) -> None:
+        resume_s, new, connecting = self.reconnect
+        self.reconnect = None
+        try:
+            connecting.result()
+        except SttError as e:
+            log.warning("stt reconnect failed: %s; keeping the old stream", e)
+            await new.close()
+            return
+        # The audio since the missed turn ended: the turn itself was already
+        # answered "missed that", so it is not sent again.
+        frames = [(end_s, f) for end_s, f in self.recent_audio if end_s > resume_s + COVER_TOLERANCE_S]
+        offset = (frames[0][0] - len(frames[0][1]) / BYTES_PER_SECOND) if frames else self._audio_end_s[-1]
+        try:
+            for _, f in frames:
+                await new.send_audio(f)
+        except SttError as e:
+            log.warning("stt reconnect failed while catching up: %s; keeping the old stream", e)
+            await new.close()
+            return
+        old, self.stt, self.stt_offset_s = self.stt, new, offset
+        self.stt_reconnects += 1
+        sent_s = sum(len(f) for _, f in frames) / BYTES_PER_SECOND
+        self.resent_s += sent_s
+        log.info("stt reconnected (%d); resent %.1f s", self.stt_reconnects, sent_s)
+        if self.waiting:
+            await new.finalize()  # a turn is waiting: the new stream never got its Finalize
+        await old.close()
+
     async def _code_line(self, number: int, line: str) -> None:
         """D-039: a fixed line for a turn code answers without the model. It
         counts in the latency numbers: it is how long the caller waited."""
@@ -1218,44 +1287,64 @@ class CallSession:
     # --- transcripts in ---------------------------------------------------
 
     async def _pump_transcripts(self) -> None:
-        async for t in self.stt.results():
-            late = t.text and t.start + t.duration <= self.answered_until_s + COVER_TOLERANCE_S
-            if late:
-                # D-039: text for a turn already answered "missed that": it
-                # must not become the start of the next turn.
-                if t.is_final:
-                    self.late_dropped += 1
-                    log.info("late text dropped (%d so far)", self.late_dropped)
-                    self.finals_cover_s = max(self.finals_cover_s, t.start + t.duration)
-                continue
+        """Deepgram's results, from whichever stream is current. After a
+        reconnect (D-039) the old stream is closed, its results end, and the
+        loop goes on with the new one; anything the old one still sends is
+        ignored."""
+        while True:
+            stream, offset = self.stt, self.stt_offset_s
+            try:
+                async for t in stream.results():
+                    if stream is not self.stt:
+                        break  # switched while this one still had results
+                    if offset:
+                        # The new stream counts from zero: move to the call's time.
+                        t = replaced(t, start=t.start + offset)
+                    await self._on_transcript(t)
+            except SttError:
+                if stream is self.stt:
+                    raise
+            if stream is self.stt:
+                return  # the current stream ended: the call loop decides
+
+    async def _on_transcript(self, t: Transcript) -> None:
+        late = t.text and t.start + t.duration <= self.answered_until_s + COVER_TOLERANCE_S
+        if late:
+            # D-039: text for a turn already answered "missed that": it
+            # must not become the start of the next turn.
             if t.is_final:
-                self.finals_n += 1
-                self.last_final_at = time.monotonic()
-                if t.text:
-                    self.final_texts.append(t.text)
-                self.heard_words.extend(t.words)
-                self.latest_interim = ""
+                self.late_dropped += 1
+                log.info("late text dropped (%d so far)", self.late_dropped)
                 self.finals_cover_s = max(self.finals_cover_s, t.start + t.duration)
-            else:
-                self.latest_interim = t.text
-                self.interim_cover_s = t.start + t.duration
+            return
+        if t.is_final:
+            self.finals_n += 1
+            self.last_final_at = time.monotonic()
+            if t.text:
+                self.final_texts.append(t.text)
+            self.heard_words.extend(t.words)
+            self.latest_interim = ""
+            self.finals_cover_s = max(self.finals_cover_s, t.start + t.duration)
+        else:
+            self.latest_interim = t.text
+            self.interim_cover_s = t.start + t.duration
 
-            if t.text:  # Deepgram sends empty results during silence
-                await self._send({
-                    "type": "transcript",
-                    "text": t.text,
-                    "is_final": t.is_final,
-                    "speech_final": t.speech_final,
-                })
+        if t.text:  # Deepgram sends empty results during silence
+            await self._send({
+                "type": "transcript",
+                "text": t.text,
+                "is_final": t.is_final,
+                "speech_final": t.speech_final,
+            })
 
-            if self.suspect and t.text:  # echo guard: judge the words so far (D-019)
-                await self._decide(" ".join([*self.final_texts, self.latest_interim]).strip(), final=False)
-            if t.is_final:
-                self._maybe_start_guess()
-            # An empty final still counts: it can be the one that covers
-            # speech_end (the words came in an earlier final).
-            if t.is_final and self.waiting and self._covered(self.waiting.speech_end_s):
-                await self._complete_turn(reason="final")
+        if self.suspect and t.text:  # echo guard: judge the words so far (D-019)
+            await self._decide(" ".join([*self.final_texts, self.latest_interim]).strip(), final=False)
+        if t.is_final:
+            self._maybe_start_guess()
+        # An empty final still counts: it can be the one that covers
+        # speech_end (the words came in an earlier final).
+        if t.is_final and self.waiting and self._covered(self.waiting.speech_end_s):
+            await self._complete_turn(reason="final")
 
     async def _send_bytes(self, data: bytes) -> None:
         if self.client_gone:

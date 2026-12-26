@@ -139,6 +139,7 @@ async def audio_ws(ws: WebSocket) -> None:
         ws,
         settings,
         stt=app.state.stt_factory(settings),
+        stt_factory=lambda: app.state.stt_factory(settings),  # D-039: reconnects
         vad=app.state.vad_factory(),
         llm=app.state.llm_factory(settings),
         tts=app.state.tts_factory(settings),

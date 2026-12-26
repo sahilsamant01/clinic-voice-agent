@@ -2041,3 +2041,54 @@ One missed fault (also judging turns that ended on a final) can't change
 anything, since those already reach the end, so that check was removed;
 the other (the in-a-row count never reset) now has its own test. Then
 11/11 caught. 613 tests pass. Not yet in a scripted run.
+
+### D-039 step 2: a missed turn reconnects Deepgram (2026-12-26)
+
+**Why.** Step 1 stops wrong replies, but when Deepgram has stopped for
+good (as on 12-26: no text for the last 7 s of audio, no flush at close)
+every later turn would be "missed".
+
+**Decision.** A missed turn (step 1) also opens a fresh Deepgram stream
+in the background (~0.55 s), while the caller hears "missed that" and
+audio keeps going to the old stream. The last 30 s of audio is kept in
+memory (~1 MB). Between two audio frames, once the new stream is
+connected, code sends it the audio since the missed turn ended (not the
+turn itself: it was already answered), then all new audio. The new
+stream counts time from zero, so code moves its results to the call's
+time (the offset), and the "how far has the text got" checks keep
+working. The old stream is closed; anything it still sends is ignored.
+If a turn is waiting at the switch, the new stream is asked for its
+final text at once. At most 2 tries a call, failed ones included. A
+failed connect, or a failed catch-up, keeps the old stream; a reconnect
+can never end the call. Logs: "stt reconnected (n); resent N s",
+stt_reconnects and resent_s in the call summary, stt_reconnects in the
+eval state and the run report. `stt_reconnect=false` turns it off.
+Cost: the resent audio is billed again, usually 2 to 5 s a reconnect
+(under 0.05 cents), only when it happens.
+
+**Trigger: why a missed turn, not a timer.** Deepgram doesn't reliably
+send results while the caller is quiet (lag is only measured on text),
+so a "no results for N s" timer could reconnect a healthy stream. A
+missed turn already means behind: all 12 saved timeouts were 0.8 to 8.7
+s behind.
+
+**Rejected.** Holding the missed turn for the new stream's text (1.5 s+
+more silence, and the caller is asked anyway). Rereading audio from the
+recording file (the in-memory copy is simpler).
+
+**Limits.** The missed turn is still missed: this only helps the turns
+after it. The caught-up audio is sent faster than real time, so the
+first reply after a switch may be a little slower. Checked with the fake
+Deepgram only: a real stall can't be made on demand.
+
+**Checked (2026-12-26).** 9 new tests (a miss switches to a new stream
+that hears the next turn, with the audio since the miss resent and not
+the missed turn; the time offset; late results from the old stream
+ignored; a failed connect keeps the old stream and the call; failed
+tries count toward the limit; at most 2; the off switch; the eval state;
+a switch while a turn waits asks the new stream for its text). Fake
+Deepgram: per-stream settings, a slow connect, results sent as it
+closes. Two step-1 tests now run with reconnect off, so they test step 1
+alone. A breakage check of 14 deliberate faults: 13 caught; the missed
+one (no Finalize to the new stream when a turn is waiting) now has its
+own test and is caught. 622 tests pass. Not yet in a scripted run.

@@ -207,8 +207,10 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    D-039 step 1: when Deepgram's text stops more than 0.5 s short of
    the caller's speech, code asks them to repeat (call-back offer on a
    second miss) and drops late text for that turn. 613 tests pass.
-   NEXT: D-039 step 2, reconnect a stalled Deepgram stream; then the
-   closed-day wording. Rerun before quoting numbers again (paid, ask
+   D-039 step 2: a missed turn also opens a fresh Deepgram stream in
+   the background, resends the audio since that turn and switches to it
+   (at most 2 tries a call). 622 tests pass.
+   NEXT: the closed-day wording. Rerun before quoting numbers again (paid, ask
    first; keep the Mac awake: it slept mid-command on 12-26).
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
