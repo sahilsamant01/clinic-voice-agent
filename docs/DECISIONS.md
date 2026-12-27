@@ -2323,10 +2323,34 @@ callers happened to give one.
    n/m (reason right, name right)". cancel and move expect reasons
    cancel and move.
 
-**Step 2 (planned): ask for the name and spell it.** After the call-back
-line, code asks once for a name if none is known, then the surname's
-spelling (D-036/D-038 rules), surname only: the team finds a booking by
-surname and day.
+**Step 2 (2026-12-27): ask for the name and spell it.**
+1. The model's call-back line stands in its own turn, so the promise is
+   heard first. From the next turn code takes over until the name is
+   right: "So the team can find your booking, could I have your name?"
+   once if no name is known (not asked again: callers being sent
+   elsewhere aren't pressed); when a name comes, now or later, the
+   surname's spelling with the D-036/D-038 rules (said back if it
+   changes the name, one more try, then the heard name); then "Thanks,
+   I've passed that on. The clinic team will call you back.", once.
+   With no name ever given that line isn't said: the call-back line
+   already made the promise. After it, the model answers as before.
+2. Surname only: the call-back line turns off the first-name step
+   (D-042) for the call; one already under way stays a first-name ask.
+3. The saved call-back (step 1) carries the spelled name.
+4. Logs, codes only: "callback name asked", "callback passed on". Setting
+   callback_name (default on).
+5. Scripted calls: cancel and move answer the spelling question with
+   lines cued on "spell your surname" or "spell your name" (Deepgram
+   often hears "Priyasha" as one word, and then code asks for the whole
+   name), each followed by a cued "Yes, that's right.". Audio made.
+
+Known limit kept (D-036): a one-word heard name spelled whole becomes
+one word, so "Priyasha" spelled P R I Y A S H A H is saved as
+"Priyashah", not "Priya Shah". The move call's name still scores wrong;
+the team gets the right letters.
+
+Cost: up to 3 more turns on a call-back call (about 15 s) and one Groq
+request each; a full run about 48 -> 54 requests.
 
 **Rejected.** A phone number asked by voice (a long run of digits; a
 real phone line gives the caller's number, so it waits for telephony).
@@ -2357,3 +2381,16 @@ ignoring the reason) now has a wrong-reason test and is caught. One
 fault can't be caught by design: the session's "other" for no reason
 is also applied by the calendar, so removing either changes nothing.
 681 tests pass. No paid calls.
+
+**Checked, step 2 (2026-12-27).** 8 new tests: the whole cancel call
+(promise first, name asked, surname spelled and said back, passed on,
+no first-name step, the saved call-back carries "Sam Nguyen", codes only
+in logs); the name asked once and spelled when it comes later; a name in
+the call-back turn spelled next turn; passed on said once; spelling off
+(name, then passed on); the setting off (the model as before); the
+scripted cues matching code's spelling wording; the two lines' exact
+words. The D-028 test now expects "passed that on" after the line (still
+no read-back). A breakage check of 17 deliberate faults: 15 caught; the
+two missed (either line's wording changed, including the promise
+dropped) now have the wording test and are caught. 689 tests pass. No
+paid calls.

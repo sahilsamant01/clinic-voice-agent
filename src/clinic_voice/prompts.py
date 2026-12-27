@@ -103,6 +103,10 @@ JUST_TAKEN = "Sorry, that time was just taken. Would another time suit you?"
 CANT_BOOK = "Sorry, I can't book that time. Would another time suit you?"
 ONE_PER_CALL = "I can book one appointment per call. For another one, please call again."
 
+# D-043: after the call-back line, so the team can find the booking.
+CALLBACK_NAME_LINE = "So the team can find your booking, could I have your name?"
+PASSED_ON_LINE = "Thanks, I've passed that on. The clinic team will call you back."
+
 
 def readback_line(name: str, day, at) -> str:
     from clinic_voice.notes import spoken_day, spoken_time

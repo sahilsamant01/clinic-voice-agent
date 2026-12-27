@@ -2171,7 +2171,8 @@ def test_after_a_call_back_line_full_details_get_no_read_back(client, cal, stt, 
     vad["probs"] = SPEECH_THEN_QUIET * 2
     stt.kwargs = {"final_on_finalize": ["I want to move my booking.", "Priya Shah, that day at that time."]}
     done = _turns(client, 2)
-    assert "by" not in done[2] and done[2]["text"] == "Thanks."
+    # D-043 step 2: code says the request was passed on (spelling is off here); still no read-back
+    assert done[2]["text"] == PASSED_ON_LINE and done[2]["by"] == "code"
     assert _bookings(cal, day) == before
     assert "readback" not in caplog.text and "callback=1" in caplog.text
 
@@ -3100,3 +3101,113 @@ def test_words_after_the_call_back_line_keep_its_reason(client, cal, stt, vad, l
     stt.kwargs = {"final_on_finalize": ["I need to cancel my appointment.", "Or they could change it, either way."]}
     _turns(client, 2)
     assert [c.reason for c in cal.callbacks()] == ["cancel"]
+
+
+# --- D-043 step 2: after the call-back line, the name is asked for and spelled ---
+
+from clinic_voice.prompts import CALLBACK_NAME_LINE, PASSED_ON_LINE  # noqa: E402
+
+CB2 = dict(llm_json_reply=True, speculative_start=False, max_recording_seconds=10)   # spelling on (default)
+CB_LINE = "I can't change bookings on this line yet, but the clinic team will call you back."
+
+
+@pytest.mark.settings(**CB2, eval_state_path="EVAL_TMP")
+def test_cancel_call_asks_the_name_spells_the_surname_and_saves_it(client, cal, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Anything else?"),
+                                        _reply("Anything else?", "Sam Gooyan"), _reply("Thanks.", "N G U Y E N"),
+                                        _reply("Thanks.", "Sam Gooyan"), _reply("Goodbye.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 6
+    stt.kwargs = {"final_on_finalize": ["I need to cancel my appointment.", "It was for Friday at nine.",
+                                        "Sam Gooyan.", "N g u y e n.", "Yes.", "No, that's everything."]}
+    done = _turns(client, 6)
+    assert done[1]["text"] == CB_LINE and done[1].get("by") != "code"     # the promise is heard first
+    assert done[2]["text"] == CALLBACK_NAME_LINE and done[2]["by"] == "code"
+    assert done[3]["text"] == spell_line("Sam Gooyan") and "surname" in done[3]["text"]
+    assert done[4]["text"] == letters_line("Nguyen")
+    assert done[5]["text"] == PASSED_ON_LINE and done[5]["by"] == "code"   # surname only: no first name
+    assert done[6]["text"] == "Goodbye." and done[6].get("by") != "code"
+    [cb] = cal.callbacks()
+    assert (cb.reason, cb.name, cb.spelled) == ("cancel", "Sam Nguyen", "yes")
+    for line in ("turn 2 callback name asked", "turn 3 spelling asked (1)", "turn 4 letters said back",
+                 "turn 5 callback passed on"):
+        assert line in caplog.text
+    assert "Nguyen" not in caplog.text and "Gooyan" not in caplog.text
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["callback_saved"]["name"] == "Sam Nguyen" and row["first_spelled"] is None
+
+
+@pytest.mark.settings(**CB2)
+def test_the_name_is_asked_once_and_spelled_when_it_comes(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Okay."), _reply("Sure."),
+                                        _reply("Thanks.", "Priya Shah")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["I want to move my booking.", "From Wednesday to Thursday.",
+                                        "Morning is best.", "Priya Shah. Thanks."]}
+    done = _turns(client, 4)
+    assert done[2]["text"] == CALLBACK_NAME_LINE
+    assert done[3]["text"] == "Sure." and done[3].get("by") != "code"      # not asked again
+    assert done[4]["text"] == spell_line("Priya Shah")
+    assert caplog.text.count("callback name asked") == 1
+
+
+@pytest.mark.settings(**CB2)
+def test_a_name_in_the_call_back_turn_is_spelled_next_turn(client, cal, stt, vad, llm):
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE, "Sam Gooyan"), _reply("Okay.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan here, I need to cancel.", "Friday at nine."]}
+    done = _turns(client, 2)
+    assert done[1]["text"] == CB_LINE and done[1].get("by") != "code"
+    assert done[2]["text"] == spell_line("Sam Gooyan")
+
+
+@pytest.mark.settings(**CB2)
+def test_passed_on_is_said_once(client, cal, stt, vad, llm):
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE, "Sam Nguyen"), _reply("Okay."), _reply("Thanks."),
+                                        _reply("Goodbye.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Sam Nguyen, cancel please.", "Friday at nine.", "N g u y e n.", "Bye."]}
+    done = _turns(client, 4)
+    assert done[2]["text"] == spell_line("Sam Nguyen")
+    assert done[3]["text"] == PASSED_ON_LINE        # the letters match: nothing said back
+    assert done[4]["text"] == "Goodbye." and done[4].get("by") != "code"
+
+
+@pytest.mark.settings(**CB2, spell_names=False)
+def test_without_spelling_the_name_is_asked_then_passed_on(client, cal, stt, vad, llm):
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Okay."), _reply("Thanks.", "Sam Nguyen")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Cancel please.", "Friday at nine.", "Sam Nguyen."]}
+    done = _turns(client, 3)
+    assert done[2]["text"] == CALLBACK_NAME_LINE and done[3]["text"] == PASSED_ON_LINE
+
+
+@pytest.mark.settings(**CB2, callback_name=False)
+def test_the_setting_off_leaves_the_model_after_the_call_back_line(client, cal, stt, vad, llm):
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Okay."), _reply("Thanks.", "Sam Nguyen")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Cancel please.", "Friday at nine.", "Sam Nguyen."]}
+    done = _turns(client, 3)
+    assert [done[n]["text"] for n in (2, 3)] == ["Okay.", "Thanks."]
+    assert all(done[n].get("by") != "code" for n in (2, 3))
+
+
+def test_scripted_call_back_cues_match_the_spelling_question():
+    # D-043: the cued spelling lines must answer code's real wording, each only its own case.
+    import pathlib
+    calls = json.loads((pathlib.Path(__file__).parents[1] / "scripts/eval/calls.json").read_text())["calls"]
+    two, one = spell_line("Sam Gooyan"), spell_line("Priyasha")
+    for c in calls:
+        if c["expect"].get("said") != "call you back":
+            continue
+        cues = [t["only_if_agent_said"] for t in c["turns"] if "only_if_agent_said" in t]
+        assert "spell your surname" in cues and "spell your name" in cues, c["name"]
+    assert "spell your surname" in two and "spell your surname" not in one
+    assert "spell your name" in one and "spell your name" not in two
+
+
+def test_call_back_line_wording():
+    # D-043: the exact words, so the team's reason to ask and the promise can't be lost in an edit.
+    assert CALLBACK_NAME_LINE == "So the team can find your booking, could I have your name?"
+    assert PASSED_ON_LINE == "Thanks, I've passed that on. The clinic team will call you back."

@@ -66,8 +66,8 @@ from clinic_voice.booking import (BookingState, callback_reason, clinic_now, day
 from clinic_voice.facts import Facts, plain_messages, read_reply
 from clinic_voice.notes import clinic_note
 from clinic_voice.prompts import (
-    ASK_AGAIN, BUSY_GOODBYE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, MISSED_AGAIN_LINE,
-    MISSED_LINE, ONE_PER_CALL,
+    ASK_AGAIN, BUSY_GOODBYE, CALLBACK_NAME_LINE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, MISSED_AGAIN_LINE,
+    MISSED_LINE, ONE_PER_CALL, PASSED_ON_LINE,
     RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, closed_day_line, letters_line, readback_line, spell_line, system_prompt,
 )
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
@@ -274,6 +274,9 @@ class CallSession:
         self.closed_asked = None     # D-040: a closed day the caller named this turn
         self.callback_reason = None  # D-043: "cancel" or "move": the latest said up to the call-back line
         self.callback_saved = None   # D-043: the Callback written when the call ended
+        self.callback_turn = None    # D-043: the turn the call-back line was said (its words stand)
+        self.callback_name_asked = False  # D-043 step 2: asked once
+        self.callback_passed_on = False   # D-043 step 2: "passed that on" said once
         self.reconnect_tries = 0     # D-039: failed ones count too, toward MAX_RECONNECTS
         self.resent_s = 0.0
         self.finals_n = 0          # finals received this call
@@ -879,6 +882,9 @@ class CallSession:
         # read-back waits: then they are answering OUR read-back (addendum).
         if said_callback and not b.callback and not b.pending:
             b.callback = True
+            self.callback_turn = number
+            if b.spell_word == -1:
+                b.spell_first = False   # D-043: surname only; the team finds a booking by surname and day
             log.info("turn %d callback=1", number)
         if b.booked:
             if now_details and now_details[1:] != b.booked[1:] and not self.told_one_per_call:
@@ -886,7 +892,7 @@ class CallSession:
                 return ONE_PER_CALL
             return None
         if b.callback:
-            return None         # D-028: no read-back or booking after the call-back line
+            return self._callback_step(number)   # D-028: no read-back or booking after the call-back line
         if self.closed_asked and not b.pending:
             now = clinic_now()
             next_open = next((d for d in sorted(self.days)
@@ -931,6 +937,34 @@ class CallSession:
             b.pending, b.asked_again = now_details, False
             log.info("turn %d readback", number)
             return readback_line(*now_details)
+        return None
+
+    def _callback_step(self, number: int) -> str | None:
+        """D-043 step 2: after the call-back line (its own turn left to the
+        model), get the name right for the team: ask for it once, spell the
+        surname (D-036/D-038 rules), then say it was passed on, once."""
+        b = self.booking
+        if not self.settings.callback_name or number == self.callback_turn:
+            return None
+        spell = self.settings.spell_names
+        if b.candidate and spell:
+            log.info("turn %d letters said back", number)
+            return letters_line(b.candidate.split()[b.spell_word])
+        if b.name is None:
+            if self.callback_name_asked:
+                return None     # asked once: callers being sent elsewhere aren't pressed
+            self.callback_name_asked = True
+            log.info("turn %d callback name asked", number)
+            return CALLBACK_NAME_LINE
+        if spell and b.spelled is None:
+            b.spell_asked += 1
+            log.info("turn %d spelling asked (%d)", number, b.spell_asked)
+            # a first-name step already under way when the call-back came stays one
+            return spell_line(b.name, again=b.spell_asked > 1, first=b.spell_word == 0)
+        if not self.callback_passed_on:
+            self.callback_passed_on = True
+            log.info("turn %d callback passed on", number)
+            return PASSED_ON_LINE
         return None
 
     def _drop_unanswered_readback(self, number: int) -> None:
