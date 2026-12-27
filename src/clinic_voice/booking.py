@@ -161,6 +161,20 @@ def sayable_name(name: str | None) -> bool:
     return all(ch.isalpha() or ch in " -'" for ch in name)
 
 
+_CANCEL = re.compile(r"\bcancel", re.I)
+_MOVE = re.compile(r"\b(move|moving|change|changing|reschedul|postpone)", re.I)
+
+
+def callback_reason(text: str) -> str | None:
+    """D-043: why a caller wants an existing booking changed, from their own
+    words: "cancel", "move", or None. Cancel wins when both are said."""
+    if _CANCEL.search(text):
+        return "cancel"
+    if _MOVE.search(text):
+        return "move"
+    return None
+
+
 MAX_SPELLED = 30  # longer is not a name
 
 

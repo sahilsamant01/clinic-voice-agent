@@ -60,7 +60,7 @@ from clinic_voice.latency import Event, LatencyLog
 from clinic_voice.llm import LlmError, groq_summary, groq_times
 from clinic_voice.pauses import PauseCapper
 from clinic_voice.appointments import TZ, Appointments, Refused, day_reason, holiday_name
-from clinic_voice.booking import (BookingState, clinic_now, day_from_words, is_no, is_yes, letters_from_words, name_confidence,
+from clinic_voice.booking import (BookingState, callback_reason, clinic_now, day_from_words, is_no, is_yes, letters_from_words, name_confidence,
                                   time_asked, time_from_words,
                                   offered_days, sayable_name)
 from clinic_voice.facts import Facts, plain_messages, read_reply
@@ -272,6 +272,8 @@ class CallSession:
         self.stt_offset_s = 0.0      # D-039: call time where the current stream's audio starts
         self.stt_reconnects = 0
         self.closed_asked = None     # D-040: a closed day the caller named this turn
+        self.callback_reason = None  # D-043: "cancel" or "move": the latest said up to the call-back line
+        self.callback_saved = None   # D-043: the Callback written when the call ended
         self.reconnect_tries = 0     # D-039: failed ones count too, toward MAX_RECONNECTS
         self.resent_s = 0.0
         self.finals_n = 0          # finals received this call
@@ -416,10 +418,27 @@ class CallSession:
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
+            self._save_callback()
             self._write_eval_state()
 
         if not self.client_gone:
             await self.ws.close(code=self.close_code, reason=self.close_reason)
+
+    def _save_callback(self) -> None:
+        """D-043: the agent promised a call-back: write it down for the clinic
+        team, with whatever is known, even if the caller hung up early."""
+        b = self.booking
+        if not b.callback or self.appointments is None:
+            return
+        try:
+            cb = self.appointments.add_callback(self.callback_reason or "other", b.name, b.date, b.time,
+                                                b.spelling_codes()[0], clinic_now())
+        except Exception as e:  # the call is over: never let this break the teardown
+            log.error("callback save failed: %s", type(e).__name__)
+            return
+        self.callback_saved = cb
+        log.info("callback saved id=%d reason=%s name=%s day=%s time=%s", cb.id, cb.reason,
+                 cb.name is not None, cb.day is not None, cb.at is not None)   # codes only
 
     def _write_eval_state(self) -> None:
         """Scripted eval only (EVAL_STATE_PATH set, D-021): the final checklist,
@@ -440,6 +459,11 @@ class CallSession:
                "slow_retries": self.llm.slow_retries,  # D-035
                "stt_behind": self.stt_behind,          # D-039
                "stt_reconnects": self.stt_reconnects,  # D-039
+               # D-043: the call-back request written for the clinic team
+               "callback_saved": {"reason": cb.reason, "name": cb.name,
+                                  "date": cb.day.isoformat() if cb.day else None,
+                                  "time": cb.at.strftime("%H:%M") if cb.at else None}
+               if (cb := self.callback_saved) else None,
                # D-026: what code actually booked (the details may change after)
                "booked_slot": {"name": b.booked[0], "date": b.booked[1].isoformat(),
                                "time": b.booked[2].strftime("%H:%M")} if b.booked else None}
@@ -937,6 +961,11 @@ class CallSession:
         if status != "fallback":  # the rejection was already counted as invalid
             self.booking.count(status)
         date_by = "model" if facts.date else "none"
+        # D-043: the latest reason said up to the call-back line ("cancel...
+        # actually, change it" is a move); after it, words are details, so
+        # the reason is only filled if none was said yet.
+        if (said := callback_reason(caller_text)) and (not self.booking.callback or self.callback_reason is None):
+            self.callback_reason = said
         self.closed_asked = None
         if self.appointments is not None:
             # D-040: the caller named a day the clinic is closed: code answers,

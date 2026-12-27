@@ -559,3 +559,20 @@ def _asked2(name):
     s.merge(Facts(name=name))
     s.spell_asked = 1
     return s
+
+
+# --- D-043: the call-back reason from the caller's words ---
+
+@pytest.mark.parametrize("text, want", [
+    ("Hello, I need to cancel my appointment.", "cancel"),
+    ("CANCEL it please", "cancel"),
+    ("I'd like to cancel, or maybe move it.", "cancel"),
+    ("Sorry. I want to move my book in.", "move"),     # D-028: how Deepgram heard "booking"
+    ("Can I change my appointment?", "move"),
+    ("I need to reschedule.", "move"),
+    ("I'd like to book for Monday.", None),
+    ("", None),
+])
+def test_callback_reason_from_words(text, want):
+    from clinic_voice.booking import callback_reason
+    assert callback_reason(text) == want

@@ -64,6 +64,22 @@ class Booking:
     name: str
 
 
+CALLBACK_REASONS = ("cancel", "move", "other")
+
+
+@dataclass(frozen=True)
+class Callback:
+    """D-043: a caller the clinic team must call back. Any detail may be
+    missing: the caller may hang up before giving it."""
+    id: int
+    created: datetime            # clinic local time
+    reason: str                  # one of CALLBACK_REASONS
+    name: str | None
+    day: date | None             # the appointment they mentioned, if any
+    at: time | None
+    spelled: str | None          # the surname's spelling result (D-036), or None
+
+
 def _local(moment: datetime) -> datetime:
     if moment.tzinfo is None:
         raise ValueError("times must carry a time zone")  # a bug in our code, not caller input
@@ -126,6 +142,17 @@ class Appointments:
             " name TEXT NOT NULL,"
             " created_utc TEXT NOT NULL)"
         )
+        # D-043: call-back requests, next to the bookings (same git-ignored file, D-020).
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS callbacks ("
+            " id INTEGER PRIMARY KEY,"
+            " created_utc TEXT NOT NULL,"
+            " reason TEXT NOT NULL,"
+            " name TEXT,"
+            " day TEXT,"
+            " time TEXT,"
+            " spelled TEXT)"
+        )
         self._db.commit()
 
     def close(self) -> None:
@@ -171,6 +198,32 @@ class Appointments:
         ).fetchall()
         return [Booking(i, datetime.fromisoformat(s).replace(tzinfo=timezone.utc).astimezone(TZ), n)
                 for i, s, n in rows]
+
+    def add_callback(self, reason: str, name: str | None, day: date | None, at: time | None,
+                     spelled: str | None, now: datetime) -> Callback:
+        """D-043: record a call-back request. An unknown reason is "other";
+        an empty or overlong name is kept as unknown, never cut short."""
+        reason = reason if reason in CALLBACK_REASONS else "other"
+        name = " ".join((name or "").split()) or None
+        if name and len(name) > MAX_NAME:
+            name = None
+        now = _local(now)
+        with self._db:
+            cur = self._db.execute(
+                "INSERT INTO callbacks (created_utc, reason, name, day, time, spelled) VALUES (?, ?, ?, ?, ?, ?)",
+                (now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), reason, name,
+                 day.isoformat() if day else None, at.strftime("%H:%M") if at else None, spelled),
+            )
+        return Callback(cur.lastrowid, now.replace(microsecond=0), reason, name, day, at, spelled)
+
+    def callbacks(self) -> list[Callback]:
+        """D-043: every call-back request, oldest first."""
+        rows = self._db.execute(
+            "SELECT id, created_utc, reason, name, day, time, spelled FROM callbacks ORDER BY created_utc, id"
+        ).fetchall()
+        return [Callback(i, datetime.fromisoformat(c).replace(tzinfo=timezone.utc).astimezone(TZ), r, n,
+                         date.fromisoformat(d) if d else None, time.fromisoformat(t) if t else None, sp)
+                for i, c, r, n, d, t, sp in rows]
 
     def _taken(self, start: datetime) -> bool:
         return self._db.execute("SELECT 1 FROM bookings WHERE start_utc = ?", (_key(start),)).fetchone() is not None

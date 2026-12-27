@@ -133,6 +133,28 @@ def said_ok(expect: dict, replies: list[str]) -> bool | None:
     return any(expect["said"].lower() in r.lower() for r in replies)
 
 
+def score_callback(expect: dict, state: dict | None) -> dict | None:
+    """D-043: a call that should hear the call-back line should also leave a
+    saved call-back, with the right reason and name. None for other calls."""
+    if "said" not in expect:
+        return None
+    cb = (state or {}).get("callback_saved")
+    if not cb:
+        return {"saved": False, "reason_right": None, "name_right": None}
+    return {"saved": True,
+            "reason_right": cb["reason"] == expect["reason"] if "reason" in expect else None,
+            "name_right": _same_name(cb["name"], expect.get("name")) if expect.get("name") else None}
+
+
+def callback_line(expect: dict, state: dict | None, score: dict) -> str:
+    if not score["saved"]:
+        return "NOT saved"
+    cb = state["callback_saved"]
+    mark = lambda ok: "" if ok is None else " (right)" if ok else " (WRONG)"
+    return (f"saved, reason {cb['reason']}{mark(score['reason_right'])}, "
+            f"name {cb['name']!r}{mark(score['name_right'])}, day {cb['date']}, time {cb['time']}")
+
+
 def summarise_bookings(rows: list[dict]) -> str:
     scored = [r["score"] for r in rows if r.get("score")]
     done = [r for r in rows if r.get("score") and r["score"]["expected"] and r["score"]["right_slot"]]
@@ -143,6 +165,12 @@ def summarise_bookings(rows: list[dict]) -> str:
     out = (f"completed {len(done)}/{len(want)}, WRONG bookings {sum(s['wrong'] for s in scored)}, "
            f"name right {sum(names)}/{len(names)}, call-back line {sum(said)}/{len(said)}, "
            f"turns to a booking {[r['turns'] for r in done]}")
+    cbs = [r["callback"] for r in rows if r.get("callback")]
+    if cbs:   # D-043
+        reasons = [c["reason_right"] for c in cbs if c["reason_right"] is not None]
+        cb_names = [c["name_right"] for c in cbs if c["name_right"] is not None]
+        out += (f", call-backs saved {sum(c['saved'] for c in cbs)}/{len(cbs)} "
+                f"(reason right {sum(reasons)}/{len(reasons)}, name right {sum(cb_names)}/{len(cb_names)})")
     if excluded:
         out += f"; excluded {len(excluded)} ({'; '.join(excluded)})"
     return out

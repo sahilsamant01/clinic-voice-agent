@@ -224,8 +224,13 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    and give-up rules; setting spell_first_names. Scripted calls spell
    first names; the runner's only_if_agent_said says "Yes, that's
    right." only when the letters were said back.
-   NEXT: make the audio for the new lines (make_audio.py, free), then a
-   full scripted run of D-038 to D-042, Tuesday 29 to Thursday 31
+   Audio for the new lines made 2026-12-27 (49 lines, 0 missing).
+   D-043 step 1: a call-back request is saved at the call's end in a
+   callbacks table (reason from the caller's words, name, day, time);
+   scripts/callbacks.py lists them for the team; the runner reports
+   them. 681 tests pass. Step 2 (ask for the name and spell the
+   surname) is planned.
+   NEXT: a full scripted run of D-038 to D-043 step 1, Tuesday 29 to Thursday 31
    December Sydney time (Monday 28 is a holiday; Friday 1 January too).
    Paid, ask first; keep the Mac awake: it slept mid-command on 12-26.
    name_conf from the runs: compare it with

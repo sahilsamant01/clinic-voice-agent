@@ -79,7 +79,7 @@ def test_only_the_models_booked_lines_are_flagged():
 
 from datetime import time  # noqa: E402
 
-from score import bookable, said_ok, score_booking, summarise_bookings  # noqa: E402
+from score import bookable, callback_line, said_ok, score_booking, score_callback, summarise_bookings  # noqa: E402
 
 THU = date(2026, 12, 17)   # a Thursday
 
@@ -271,3 +271,36 @@ def test_groq_report_with_missing_figures_still_shows_what_it_has():
 
 def test_groq_report_with_no_replies():
     assert groq_report([]) == "groq times (D-033): none recorded"
+
+
+# --- D-043: saved call-backs ---
+
+CANCEL = {"name": "Sam Nguyen", "day": "Friday", "booked": False, "said": "call you back", "reason": "cancel"}
+
+
+def test_a_saved_callback_is_scored_on_reason_and_name():
+    state = {"callback_saved": {"reason": "cancel", "name": "Sam Gooyan", "date": "2027-01-08", "time": "09:00"}}
+    score = score_callback(CANCEL, state)
+    assert score == {"saved": True, "reason_right": True, "name_right": False}
+    assert callback_line(CANCEL, state, score) == (
+        "saved, reason cancel (right), name 'Sam Gooyan' (WRONG), day 2027-01-08, time 09:00")
+
+
+def test_a_missing_callback_is_not_saved_and_other_calls_are_not_scored():
+    assert score_callback(CANCEL, {"callback_saved": None}) == {"saved": False, "reason_right": None, "name_right": None}
+    assert callback_line(CANCEL, None, score_callback(CANCEL, None)) == "NOT saved"
+    assert score_callback({"name": "Alex Taylor", "booked": True}, {}) is None
+
+
+def test_the_summary_counts_saved_callbacks():
+    rows = [{"said": True, "turns": None, "callback": {"saved": True, "reason_right": True, "name_right": False}},
+            {"said": True, "turns": None, "callback": {"saved": False, "reason_right": None, "name_right": None}}]
+    assert summarise_bookings(rows).endswith(
+        "call-back line 2/2, turns to a booking [], call-backs saved 1/2 (reason right 1/1, name right 0/1)")
+
+
+def test_a_wrong_callback_reason_is_marked():
+    state = {"callback_saved": {"reason": "move", "name": "Sam Nguyen", "date": None, "time": None}}
+    score = score_callback(CANCEL, state)
+    assert score == {"saved": True, "reason_right": False, "name_right": True}
+    assert "reason move (WRONG), name 'Sam Nguyen' (right)" in callback_line(CANCEL, state, score)

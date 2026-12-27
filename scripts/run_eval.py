@@ -38,7 +38,7 @@ sys.path.insert(0, str(ROOT / "scripts/eval"))
 from make_audio import SCRIPT, audio_path  # noqa: E402
 from sim_page import SimPage  # noqa: E402
 from score import (  # noqa: E402
-    bookable, flagged, model_label, name_line, pause_after, rate_limit_warning, said_ok, score_booking, score_call, summarise,
+    bookable, callback_line, flagged, model_label, name_line, pause_after, rate_limit_warning, said_ok, score_booking, score_call, score_callback, summarise,
     summarise_bookings, groq_report,
 )
 from clinic_voice.config import Settings  # noqa: E402
@@ -260,7 +260,10 @@ async def main() -> None:
                   f"{'OK' if all(score.values()) else 'WRONG: ' + ', '.join(k for k, v in score.items() if not v)}")
             if state and state.get("name"):
                 print(f"   name: {name_line(expect, state)}")   # D-030
-            row = {"said": said_ok(expect, replies), "turns": booked_at}
+            row = {"said": said_ok(expect, replies), "turns": booked_at,
+                   "callback": score_callback(expect, state)}   # D-043
+            if row["callback"]:
+                print(f"   call-back: {callback_line(expect, state, row['callback'])}")
             if excluded:
                 row["excluded"] = f"{spec['name']}: {excluded}"
                 print(f"   booking: EXCLUDED, {excluded}")

@@ -166,3 +166,38 @@ def test_seed_demo_skips_holidays(store):
     assert n > 0
     for d in (date(2026, 12, 25), BOXING_MON, date(2027, 1, 1)):
         assert store.bookings_on(d) == []
+
+
+# --- D-043: call-back requests ---
+
+from datetime import time as _time  # noqa: E402
+
+
+def test_a_callback_is_saved_and_read_back(store, tmp_path):
+    cb = store.add_callback("cancel", "  Sam  Nguyen ", date(2027, 1, 8), _time(9, 0), "yes", NOW)
+    assert (cb.reason, cb.name, cb.day, cb.at, cb.spelled) == ("cancel", "Sam Nguyen", date(2027, 1, 8), _time(9, 0), "yes")
+    assert cb.created == NOW
+    store.close()
+    again = Appointments(tmp_path / "bookings.db")       # survives a restart
+    try:
+        assert again.callbacks() == [cb]
+    finally:
+        again.close()
+
+
+def test_a_callback_keeps_whatever_is_missing_as_unknown(store):
+    cb = store.add_callback("move", None, None, None, None, NOW)
+    assert (cb.name, cb.day, cb.at, cb.spelled) == (None, None, None, None)
+    assert store.add_callback("other", "   ", None, None, None, NOW).name is None
+    assert store.add_callback("other", "x" * 81, None, None, None, NOW).name is None   # never cut short
+
+
+def test_an_unknown_reason_is_other(store):
+    assert store.add_callback("DROP TABLE", "Sam", None, None, None, NOW).reason == "other"
+
+
+def test_callbacks_come_oldest_first_and_bookings_are_untouched(store):
+    store.add_callback("cancel", "B", None, None, None, NOW + timedelta(minutes=5))
+    store.add_callback("move", "A", None, None, None, NOW)
+    assert [c.name for c in store.callbacks()] == ["A", "B"]
+    assert store.free_slots(TUE, NOW) and store.bookings_on(TUE) == []

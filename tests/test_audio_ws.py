@@ -3013,3 +3013,90 @@ def test_scripted_first_name_lines_match_the_code():
         assert all(t["only_if_agent_said"] == cue for t in c["turns"] if "only_if_agent_said" in t)
         checked += 1
     assert checked == 3
+
+
+# --- D-043 step 1: a call-back request is saved for the clinic team ---
+
+@pytest.mark.settings(**B4, eval_state_path="EVAL_TMP")
+def test_a_call_back_request_is_saved_with_what_is_known(client, cal, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [
+        _reply("I can't change bookings on this line yet, but the clinic team will call you back."),
+        _reply("Anything else?", "Sam Gooyan", day, at)]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["I need to cancel my appointment.", "Sam Gooyan, that day at that time."]}
+    _turns(client, 2)
+    [cb] = cal.callbacks()
+    assert (cb.reason, cb.name, cb.day, cb.at) == ("cancel", "Sam Gooyan", day, at)
+    assert "callback saved id=1 reason=cancel name=True day=True time=True" in caplog.text
+    assert "Gooyan" not in caplog.text                       # codes only in logs
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["callback_saved"] == {"reason": "cancel", "name": "Sam Gooyan",
+                                     "date": day.isoformat(), "time": at.strftime("%H:%M")}
+
+
+@pytest.mark.settings(**B4)
+def test_a_caller_who_hangs_up_early_is_still_saved(client, cal, stt, vad, llm):
+    llm["kwargs"] = {"pieces_by_call": [_reply("The clinic team will call you back.")]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["Sorry, I want to move my book in."]}
+    _turns(client, 1)
+    [cb] = cal.callbacks()
+    assert (cb.reason, cb.name, cb.day, cb.at) == ("move", None, None, None)
+
+
+@pytest.mark.settings(**B4, eval_state_path="EVAL_TMP")
+def test_no_call_back_line_saves_nothing(client, cal, stt, vad, llm, tmp_path):
+    llm["kwargs"] = {"pieces_by_call": [_reply("Which day suits you?")]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["I want to cancel... no, actually, I'd like to book."]}
+    _turns(client, 1)
+    assert cal.callbacks() == []
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["callback_saved"] is None
+
+
+@pytest.mark.settings(**B4)
+def test_a_reason_never_said_is_other(client, cal, stt, vad, llm):
+    llm["kwargs"] = {"pieces_by_call": [_reply("The clinic team will call you back about that.")]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["It's about my appointment."]}
+    _turns(client, 1)
+    assert [c.reason for c in cal.callbacks()] == ["other"]
+
+
+@pytest.mark.settings(**B4)
+def test_a_failed_save_never_breaks_the_call_end(client, cal, stt, vad, llm, monkeypatch, caplog):
+    from clinic_voice.appointments import Appointments
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    def broken(*a, **k):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(Appointments, "add_callback", broken)
+    llm["kwargs"] = {"pieces_by_call": [_reply("The clinic team will call you back.")]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["Cancel please."]}
+    _turns(client, 1)
+    assert "callback save failed: RuntimeError" in caplog.text
+    assert "disk full" not in caplog.text
+    assert "call ended" in caplog.text
+
+
+@pytest.mark.settings(**B4)
+def test_a_reason_changed_before_the_call_back_line_is_the_later_one(client, cal, stt, vad, llm):
+    # "cancel... actually, change it": the request the call-back is for is a move.
+    llm["kwargs"] = {"pieces_by_call": [_reply("Okay, which appointment?"),
+                                        _reply("The clinic team will call you back to move it.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["I want to cancel my appointment.", "Actually, can I change it instead?"]}
+    _turns(client, 2)
+    assert [c.reason for c in cal.callbacks()] == ["move"]
+
+
+@pytest.mark.settings(**B4)
+def test_words_after_the_call_back_line_keep_its_reason(client, cal, stt, vad, llm):
+    llm["kwargs"] = {"pieces_by_call": [_reply("The clinic team will call you back."), _reply("Anything else?")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["I need to cancel my appointment.", "Or they could change it, either way."]}
+    _turns(client, 2)
+    assert [c.reason for c in cal.callbacks()] == ["cancel"]

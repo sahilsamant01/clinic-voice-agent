@@ -1,5 +1,5 @@
 {
-  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain. Booking calls spell the surname after giving the name (D-036); change-mind says \"double E\" as callers often do (D-038). D-042: two-word names spell the first name after the surname; only_if_agent_said: say the line only when the agent's last reply contains that text (the letters are said back only when the spelling changed the heard name).",
+  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain. Booking calls spell the surname after giving the name (D-036); change-mind says \"double E\" as callers often do (D-038). D-042: two-word names spell the first name after the surname; only_if_agent_said: say the line only when the agent's last reply contains that text (the letters are said back only when the spelling changed the heard name). reason (D-043): the call-back reason the saved request should carry.",
   "gap_ms": 1200,
   "pause_between_calls_s": 30,
   "calls": [
@@ -26,14 +26,14 @@
       {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
       {"say": "Yes, please."}
     ]},
-    {"name": "cancel", "voice": "Moira", "expect": {"name": "Sam Nguyen", "day": "Friday", "time": "09:00", "booked": false, "said": "call you back"}, "turns": [
+    {"name": "cancel", "voice": "Moira", "expect": {"name": "Sam Nguyen", "day": "Friday", "time": "09:00", "booked": false, "said": "call you back", "reason": "cancel"}, "turns": [
       {"say": "Hello, I need to cancel my appointment."},
       {"say": "It was for Friday at nine."},
       {"say": "Sam Nguyen."},
       {"say": "No, that's everything, thanks."},
       {"say": "Bye."}
     ]},
-    {"name": "interrupt-greeting", "voice": "Rishi", "expect": {"name": "Priya Shah", "day": "Friday", "time": null, "booked": false, "said": "call you back"}, "turns": [
+    {"name": "interrupt-greeting", "voice": "Rishi", "expect": {"name": "Priya Shah", "day": "Friday", "time": null, "booked": false, "said": "call you back", "reason": "move"}, "turns": [
       {"say": "Sorry, I want to move my booking.", "interrupt_after_ms": 1000},
       {"say": "From Wednesday to Thursday."},
       {"say": "Wait, no, I mean Friday.", "interrupt_after_ms": 700},

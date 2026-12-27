@@ -2289,3 +2289,71 @@ off, as they test the surname step alone. A breakage check of 19
 deliberate faults: 19 caught. 656 tests pass. Not covered by tests: the
 runner's only_if_agent_said skipping (it needs a live server); the next
 scripted run shows it.
+
+## D-043 Call-back requests are saved, with a spelled name (2026-12-27)
+
+**Problem.** When the agent said "the clinic team will call you back",
+code only set a flag that stops booking (D-028). Nothing was written
+down: no name, no reason, no appointment, and the logs hold no names by
+design. The team had nothing to call back from; a wrong name ("Sam
+Gooyan", "Priyasha" in the 12-26 run) was the smaller problem. The agent
+also never asks for a name after the call-back line; in the run both
+callers happened to give one.
+
+**Step 1 (2026-12-27): save the request.**
+1. A `callbacks` table in the bookings file (git-ignored data/, D-020):
+   time, reason, name, the day and time mentioned, and the surname's
+   spelling result. Anything not known is stored as unknown; a name
+   over 80 characters is unknown, never cut short.
+2. The reason is read by code from the caller's own words: "cancel", or
+   "move" (move, change, reschedule, postpone): the latest said up to
+   the call-back line ("I want to cancel... actually, can I change it?"
+   is a move); after the line, words are details, so the reason is only
+   filled if none was said yet; "other" when neither. Cancel wins when
+   both are in one line.
+3. Written once when the call ends, if the call-back line was said, so a
+   caller who hangs up early is still saved. A failed write logs the
+   error's type and never breaks the call's teardown.
+4. scripts/callbacks.py lists them for the team (names shown on purpose:
+   it is the team's list; reads only, never creates a file). Names not
+   spelled are marked "(not spelled)".
+5. Logs, codes only: "callback saved id=1 reason=cancel name=True
+   day=True time=True". The eval state carries callback_saved; the
+   runner prints each call's saved call-back and sums "call-backs saved
+   n/m (reason right, name right)". cancel and move expect reasons
+   cancel and move.
+
+**Step 2 (planned): ask for the name and spell it.** After the call-back
+line, code asks once for a name if none is known, then the surname's
+spelling (D-036/D-038 rules), surname only: the team finds a booking by
+surname and day.
+
+**Rejected.** A phone number asked by voice (a long run of digits; a
+real phone line gives the caller's number, so it waits for telephony).
+Asking which appointment when not said (the team can look it up by
+name). Saving at the call-back line instead of the call's end (the name
+usually comes after it).
+
+**Not in this change.** A phone number column (with telephony). Marking
+a call-back done (the list only reads).
+
+**Checked, step 1 (2026-12-27).** 25 new tests: the table (saved and
+read back after a restart, unknowns kept unknown, an overlong name not
+cut, an unknown reason is "other", oldest first, bookings untouched);
+the reason from words (cancel, move, Deepgram's "move my book in",
+cancel winning, none); whole calls: a call-back saved with name, day,
+time and reason (codes only in logs; eval state carries it), a caller
+who hangs up after the line still saved, no line saves nothing, no
+reason is "other", a failed write logged by type and the call still
+ends, "cancel... actually change it" before the line saved as a move,
+words after the line keeping its reason; the scorer (right and wrong
+reason and name, not saved, the summary); the team's list (rows,
+"(not spelled)", empty, a missing file not created). A breakage check of
+21 deliberate faults: 18 caught. Two missed showed a gap: no test had
+two reasons in one call, and the rule was then "the first said"; it is
+now "the latest up to the call-back line", with tests for both orders,
+and the faults for both wrong rules are caught. The third (the scorer
+ignoring the reason) now has a wrong-reason test and is caught. One
+fault can't be caught by design: the session's "other" for no reason
+is also applied by the calendar, so removing either changes nothing.
+681 tests pass. No paid calls.
