@@ -230,7 +230,7 @@ class CallSession:
         self.stt_factory = stt_factory  # D-039: makes a fresh stream for a reconnect
         self.appointments = appointments
         # Booking, shadow mode (D-021): filled from each JSON reply's details.
-        self.booking = BookingState()
+        self.booking = BookingState(spell_first=settings.spell_first_names)
         today = clinic_now().date()
         self.days = set(offered_days(today))
         self.system = system_prompt(today)
@@ -434,7 +434,8 @@ class CallSession:
                "time": b.time.strftime("%H:%M") if b.time else None,
                "check": b.last_check, "facts": b.facts, "booked": b.booked is not None,
                "name_conf": self.name_conf,  # D-030
-               "spelled": b.spelled,  # D-036
+               "spelled": b.spelling_codes()[0],  # D-036
+               "first_spelled": b.spelling_codes()[1],  # D-042
                "groq_times": self.groq_times,  # D-033: ms only
                "slow_retries": self.llm.slow_retries,  # D-035
                "stt_behind": self.stt_behind,          # D-039
@@ -895,13 +896,14 @@ class CallSession:
             if b.candidate and self.settings.spell_names:
                 # D-038: the spelling changes the heard name: say it back first.
                 log.info("turn %d letters said back", number)
-                return letters_line(b.candidate.split()[-1])
+                return letters_line(b.candidate.split()[b.spell_word])
             if b.spelled is None and self.settings.spell_names:
                 # D-036: a name can sound right and be spelled wrong; the
                 # read-back can't catch that, so ask for the letters first.
                 b.spell_asked += 1
-                log.info("turn %d spelling asked (%d)", number, b.spell_asked)
-                return spell_line(b.name, again=b.spell_asked > 1)
+                first = b.spell_word == 0   # D-042: the surname is done; now the first name
+                log.info("turn %d %sspelling asked (%d)", number, "first name " if first else "", b.spell_asked)
+                return spell_line(b.name, again=b.spell_asked > 1, first=first)
             b.pending, b.asked_again = now_details, False
             log.info("turn %d readback", number)
             return readback_line(*now_details)
@@ -965,15 +967,17 @@ class CallSession:
         if self.booking.confirming():
             # D-038: the answer to the letters said back; code owns the name.
             facts = replaced(facts, name=None)
+            part = "first name " if self.booking.spell_word == 0 else ""   # D-042
             result = self.booking.take_confirmation(caller_text)
-            log.info("turn %d spelling confirmed=%s", number, result)
+            log.info("turn %d %sspelling confirmed=%s", number, part, result)
         elif self.booking.spelling_answered():
             # D-036: this turn answers our "spell it" question. Code owns the
             # name here: the model's version of spoken letters is not taken.
             letters = letters_from_words(caller_text)
             facts = replaced(facts, name=None)
+            part = "first_" if self.booking.spell_word == 0 else ""   # D-042
             result = self.booking.take_spelling(letters)
-            log.info("turn %d spelled=%s letters=%d", number, result, len(letters or ""))
+            log.info("turn %d %sspelled=%s letters=%d", number, part, result, len(letters or ""))
         name_before = self.booking.name
         self.booking.merge(facts)
         if self.booking.name is not None and self.booking.name != name_before:

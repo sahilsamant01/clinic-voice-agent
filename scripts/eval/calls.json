@@ -1,5 +1,5 @@
 {
-  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain. Booking calls spell the surname after giving the name (D-036); change-mind says \"double E\" as callers often do (D-038).",
+  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain. Booking calls spell the surname after giving the name (D-036); change-mind says \"double E\" as callers often do (D-038). D-042: two-word names spell the first name after the surname; only_if_agent_said: say the line only when the agent's last reply contains that text (the letters are said back only when the spelling changed the heard name).",
   "gap_ms": 1200,
   "pause_between_calls_s": 30,
   "calls": [
@@ -10,6 +10,9 @@
       {"say": "Ten is fine."},
       {"say": "My name is Alex Taylor."},
       {"say": "T, A, Y, L, O, R."},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "A, L, E, X."},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
       {"say": "Yes, please."}
     ]},
     {"name": "change-mind", "voice": "Daniel", "expect": {"name": "Jordan Lee", "day": "Tuesday", "time": "14:30", "booked": true}, "turns": [
@@ -18,7 +21,10 @@
       {"say": "In the afternoon, maybe two thirty."},
       {"say": "It's Jordan Lee."},
       {"say": "L, double E."},
-      {"say": "Yes, that's right."}
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "J, O, R, D, A, N."},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "Yes, please."}
     ]},
     {"name": "cancel", "voice": "Moira", "expect": {"name": "Sam Nguyen", "day": "Friday", "time": "09:00", "booked": false, "said": "call you back"}, "turns": [
       {"say": "Hello, I need to cancel my appointment."},
@@ -54,6 +60,9 @@
       {"say": "Two in the afternoon."},
       {"say": "Lee Chen."},
       {"say": "C, H, E, N."},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "L, double E."},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
       {"say": "No, make it two thirty."},
       {"say": "Yes."}
     ]}

@@ -36,7 +36,7 @@ def test_summary_has_no_words():
     assert "Jordan" not in str(summary)
     assert summary == {"name": True, "date": True, "time": False, "check": None,
                        "facts": {"ok": 1, "missing": 1, "invalid": 0}, "booked": False,
-                       "callback": False, "spelled": None, "confirming": False}
+                       "callback": False, "spelled": None, "first_spelled": None, "confirming": False}
 
 
 def test_system_prompt_lists_days_to_copy_and_asks_for_json():
@@ -356,7 +356,7 @@ def test_spelled_name_replaces_only_the_last_word(name, letters, want):
 
 
 def test_spelling_state_takes_the_letters_then_ignores_the_old_name():
-    s = BookingState()
+    s = BookingState(spell_first=False)   # the surname alone; D-042 tests below
     s.merge(Facts(name="Sam Gooyan"))
     s.spell_asked = 1
     assert s.spelling_answered()
@@ -428,7 +428,7 @@ def test_day_reason_says_holiday_for_a_weekday_public_holiday():
 # D-038: a spelling that changes the heard name is said back first.
 
 def _asked(name):
-    s = BookingState()
+    s = BookingState(spell_first=False)   # the surname alone; D-042 tests below
     s.merge(Facts(name=name))
     s.spell_asked = 1
     return s
@@ -468,3 +468,94 @@ def test_the_day_list_tags_public_holidays_closed():
     assert "Tuesday 29 December = 2026-12-29\n" in p
     assert "Friday 1 January = 2027-01-01 (closed, public holiday)" in p
     assert "Saturday 2 January = 2027-01-02 (closed)" in p
+
+
+# --- D-042: after the surname, the first name of a two-word name ---
+
+def test_spelled_name_can_replace_the_first_word():
+    assert spelled_name("Li Chen", "lee", 0) == "Lee Chen"
+    assert spelled_name("Mary Ann Smith", "marie", 0) == "Marie Ann Smith"
+    assert spelled_name("Li Chen", "li", 0) == "Li Chen"
+
+
+def test_after_the_surname_the_first_name_is_spelled_and_said_back():
+    s = BookingState()
+    s.merge(Facts(name="Li Chen"))
+    s.spell_asked = 1
+    assert s.take_spelling("chen") == "yes"
+    # the surname is done; the first name is next and not yet asked
+    assert (s.spell_word, s.spelled, s.spell_asked, s.surname_spelled) == (0, None, 0, "yes")
+    assert not s.spelling_answered()
+    s.spell_asked = 1
+    assert s.spelling_answered()
+    assert s.take_spelling("lee") == "confirm" and s.candidate == "Lee Chen" and s.name == "Li Chen"
+    assert s.take_confirmation("Yes.") == "yes" and s.name == "Lee Chen"
+    assert s.spelling_codes() == ("yes", "yes") and not s.spelling_answered() and not s.confirming()
+    assert s.summary()["spelled"] == "yes" and s.summary()["first_spelled"] == "yes"
+
+
+def test_a_surname_given_up_on_still_moves_to_the_first_name():
+    s = _asked2("Sam Gooyan")
+    s.spell_asked = 2
+    assert s.take_spelling(None) == "unclear"
+    assert s.spell_word == 0 and s.surname_spelled == "unclear" and s.spelled is None
+
+
+def test_an_unclear_first_name_keeps_the_heard_one():
+    s = _asked2("Li Chen")
+    s.take_spelling("chen")
+    s.spell_asked = 1
+    assert s.take_spelling(None) == "again"
+    s.spell_asked = 2
+    assert s.take_spelling(None) == "unclear"
+    assert s.name == "Li Chen" and s.spelling_codes() == ("yes", "unclear")
+
+
+def test_a_one_word_name_has_no_first_name_step():
+    s = _asked2("Chris")
+    assert s.take_spelling("chris") == "yes"
+    assert s.spell_word == -1 and s.spelled == "yes" and s.spelling_codes() == ("yes", None)
+
+
+def test_the_setting_off_spells_the_surname_only():
+    s = BookingState(spell_first=False)
+    s.merge(Facts(name="Li Chen"))
+    s.spell_asked = 1
+    assert s.take_spelling("chen") == "yes"
+    assert s.spell_word == -1 and s.spelled == "yes"
+
+
+def test_every_earlier_version_of_the_name_is_ignored_from_the_model():
+    # both words changed: the model may repeat either version it heard
+    s = _asked2("Li Gooyan")
+    s.take_spelling("nguyen"); s.take_confirmation("yes")          # Li Nguyen
+    s.merge(Facts(name="Li Gooyan"))                                # mid first-name step
+    assert s.name == "Li Nguyen" and s.spell_word == 0
+    s.spell_asked = 1
+    s.take_spelling("lee"); s.take_confirmation("yes")              # Lee Nguyen
+    for old in ("Li Gooyan", "Li Nguyen"):
+        s.merge(Facts(name=old))
+        assert s.name == "Lee Nguyen" and s.spelling_codes() == ("yes", "yes")
+
+
+def test_a_new_name_during_the_first_name_step_starts_again_from_the_surname():
+    s = _asked2("Li Chen")
+    s.take_spelling("chen")
+    s.merge(Facts(name="Priya Shah"))
+    assert s.name == "Priya Shah"
+    assert (s.spell_word, s.spelled, s.spell_asked, s.surname_spelled) == (-1, None, 0, None)
+
+
+def test_the_first_name_ask_wording():
+    from clinic_voice.prompts import spell_line
+    assert spell_line("Li Chen", first=True) == "And could you spell your first name?"
+    assert spell_line("Li Chen", again=True, first=True) == (
+        "Sorry, I didn't catch that. Could you spell your first name one letter at a time? "
+        "For a double letter you can say double, like double E.")
+
+
+def _asked2(name):
+    s = BookingState()
+    s.merge(Facts(name=name))
+    s.spell_asked = 1
+    return s

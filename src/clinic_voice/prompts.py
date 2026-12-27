@@ -124,17 +124,20 @@ def closed_day_line(day, next_open, holiday: str | None = None) -> str:
                    "Would that suit you, or would you like another day?")
 
 
-def spell_line(name: str, again: bool = False) -> str:
-    """D-036: code asks for the spelling; the surname, or the whole name if one word."""
-    which = "your surname" if len(name.split()) > 1 else "your name"
+def spell_line(name: str, again: bool = False, first: bool = False) -> str:
+    """D-036: code asks for the spelling; the surname, or the whole name if
+    one word. D-042: then the first name."""
+    which = "your first name" if first else "your surname" if len(name.split()) > 1 else "your name"
     if again:
         return (f"Sorry, I didn't catch that. Could you spell {which} one letter at a time? "
                 "For a double letter you can say double, like double E.")  # D-038
+    if first:
+        return "And could you spell your first name?"
     return f"Thanks. Could you spell {which} for me, letter by letter?"
 
 
 def letters_line(word: str) -> str:
-    """D-038: the spelled surname said back letter by letter."""
+    """D-038: the spelled word (surname, or D-042 first name) said back letter by letter."""
     return f"I have {', '.join(word.upper())}. Is that right?"
 
 

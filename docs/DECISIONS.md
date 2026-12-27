@@ -2220,3 +2220,72 @@ deliberate faults: 16 caught; the miss (slots_on giving slots on a
 holiday, hidden because check() also refuses them) now has a direct
 test and is caught. 643 tests pass. No paid calls: code says these
 lines itself.
+
+## D-042 Spell the first name too (2026-12-27)
+
+**Problem.** In the 12-26 run fix-at-readback said "Lee Chen", Deepgram
+heard "Li Chen". The surname was spelled (C, H, E, N, right) but the
+first name never was, so "Li Chen" was booked. The read-back can't catch
+it: Li and Lee sound the same (so do Steven/Stephen, Catherine/Kathryn).
+
+**Decision.**
+1. When the surname's spelling is over (matched, confirmed, or given up)
+   and the name has two or more words, code asks "And could you spell
+   your first name?".
+2. The same rules as the surname: the same letter reader ("double E",
+   joined-up letters), a spelling that changes the heard name is said
+   back ("I have L, E, E. Is that right?", D-038), unclear letters are
+   asked once more, then the heard first name is kept. Spelling never
+   blocks a booking.
+3. Only the first word: "Mary Ann Smith" spells Mary. A one-word name is
+   already spelled whole: no second question.
+4. Every earlier version of the name is remembered, so the model
+   repeating any of them (both words may have changed) is ignored. A
+   different name from the model starts again from the surname.
+5. Logs, codes only: "first name spelling asked (n)", "first_spelled=
+   yes/confirm/again/unclear letters=n", "first name spelling confirmed=
+   ...". The summary and the eval state carry spelled (surname) and
+   first_spelled.
+6. Setting spell_first_names (default on), next to spell_names.
+
+**Scripted calls.** book-simple spells "A, L, E, X.", change-mind "J, O,
+R, D, A, N.", fix-at-readback "L, double E." (the Li/Lee case). Whether
+code says the letters back depends on what Deepgram heard, and fixed
+lines can't know that: a "Yes, that's right." that wasn't asked for
+would answer the next question instead (in fix-at-readback, the
+read-back that must get "No, make it two thirty."). So the runner gains
+`only_if_agent_said`: the line is said only when the agent's last reply
+contains that text, here "Is that right?". Each spelling line is
+followed by one. change-mind's last line is now "Yes, please." (the
+read-back); before, its "Yes, that's right." answered either the letters
+or the read-back. The new and shifted lines need audio made again
+(make_audio.py, free) before the next run.
+
+**Cost.** One more turn per booking with a two-word name (about 5 s)
+and one more Groq request; a full run about 45 -> 48 requests.
+
+**Rejected.** The whole name spelled in one question (a run "L E E C H E
+N" can't be split: the heard "Li" has 2 letters, the real name 3; a
+paid Deepgram check would come first). Spelling only when Deepgram is
+unsure (D-030). Leaving it (a wrong first name lands in the booking).
+
+**Not in this change.** cancel and move calls get names wrong too ("Sam
+Gooyan", "Priyasha") but end with the call-back line before any
+spelling; whether a call-back should spell the name is a separate
+question.
+
+**Checked (2026-12-27).** 13 new tests: spelled_name on the first word;
+the state moving from surname to first name (after a match, a confirmed
+change and a give-up), an unclear first name kept, no first step for a
+one-word name or with the setting off, every earlier version ignored
+when both words changed, a new name starting again from the surname, the
+ask wording; whole calls: "Li Chen" spells L E E, hears it said back,
+says yes and is booked as Lee Chen (logs codes only, eval state carries
+first_spelled), a matching first name goes straight to the read-back
+(hidden early reply on), a one-word name gets no first-name question;
+and calls.json's booking calls spell both names with the cue matching
+code's letters line. The D-036/D-038 tests run with spell_first_names
+off, as they test the surname step alone. A breakage check of 19
+deliberate faults: 19 caught. 656 tests pass. Not covered by tests: the
+runner's only_if_agent_said skipping (it needs a live server); the next
+scripted run shows it.

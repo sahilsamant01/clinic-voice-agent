@@ -2387,7 +2387,7 @@ def test_todays_weekday_while_today_is_open_asks_which(client, stt, vad, llm, mo
 
 # D-036: code asks for the surname's spelling before the read-back.
 
-D36 = dict(llm_json_reply=True, speculative_start=False)  # spell_names on (the default)
+D36 = dict(llm_json_reply=True, speculative_start=False, spell_first_names=False)  # spell_names on (the default); the surname alone (D-042 below)
 
 
 @pytest.mark.settings(**D36, eval_state_path="EVAL_TMP")
@@ -2490,7 +2490,7 @@ def test_spelling_is_not_asked_for_a_taken_slot(client, cal, stt, vad, llm):
     assert done[1]["text"] == "That time is taken." and "by" not in done[1]
 
 
-@pytest.mark.settings(llm_json_reply=True, speculative_start=True)
+@pytest.mark.settings(llm_json_reply=True, speculative_start=True, spell_first_names=False)
 def test_spelling_works_with_the_hidden_early_reply(client, cal, stt, vad, llm):
     # D-015 is on in the app: the state changes only once a reply is adopted.
     day, at = _free_slot(cal)
@@ -2936,3 +2936,80 @@ def test_startup_warns_when_the_holiday_list_runs_short(monkeypatch, tmp_path, c
             pass
         assert ("public holiday list ends 2027-12-31" in caplog.text) == warned
     get_settings.cache_clear()
+
+
+# --- D-042: the first name is spelled after the surname ---
+
+@pytest.mark.settings(llm_json_reply=True, speculative_start=False, max_recording_seconds=10,   # five turns
+                      eval_state_path="EVAL_TMP")
+def test_li_chen_spells_lee_and_is_booked_as_lee_chen(client, cal, stt, vad, llm, tmp_path, caplog):
+    # fix-at-readback, 2026-12-26: "Lee Chen" heard as "Li Chen"; the surname spelling was right.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    before = _bookings(cal, day)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Li Chen", day, at),
+                                        _reply("Thanks.", "C H E N"),
+                                        _reply("Thanks.", "L double E"),
+                                        _reply("Good.", "Li Chen"),        # the model repeats what it heard
+                                        _reply("Great.", readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 5
+    stt.kwargs = {"final_on_finalize": ["Li Chen, that day at that time.", "C, H, E, N.", "L e e.",
+                                        "Yes.", "Yes please."]}
+    done = _turns(client, 5)
+    assert done[1]["text"] == spell_line("Li Chen")
+    assert done[2]["text"] == "And could you spell your first name?" and done[2]["by"] == "code"
+    assert done[3]["text"] == letters_line("Lee") == "I have L, E, E. Is that right?"
+    assert done[4]["text"] == readback_line("Lee Chen", day, at)
+    assert done[5]["text"] == booked_line(day, at)
+    assert _bookings(cal, day) == sorted(before + [(at, "Lee Chen")])
+    assert "turn 2 spelled=yes letters=4" in caplog.text
+    assert "turn 2 first name spelling asked (1)" in caplog.text
+    assert "turn 3 first_spelled=confirm letters=3" in caplog.text
+    assert "turn 4 first name spelling confirmed=yes" in caplog.text
+    assert "'spelled': 'yes', 'first_spelled': 'yes'" in caplog.text
+    assert "Lee" not in caplog.text and "Chen" not in caplog.text   # no words in logs
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["spelled"] == "yes" and row["first_spelled"] == "yes" and row["booked_slot"]["name"] == "Lee Chen"
+
+
+@pytest.mark.settings(llm_json_reply=True, speculative_start=True)
+def test_a_matching_first_name_goes_straight_to_the_read_back(client, cal, stt, vad, llm):
+    # with the hidden early reply on, too
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Alex Taylor", day, at),
+                                        _reply("Thanks."), _reply("Thanks.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Alex Taylor, that day at that time.", "T, A, Y, L, O, R.", "A, L, E, X."]}
+    done = _turns(client, 3)
+    assert done[2]["text"] == "And could you spell your first name?"
+    assert done[3]["text"] == readback_line("Alex Taylor", day, at)
+
+
+@pytest.mark.settings(llm_json_reply=True, speculative_start=False)
+def test_a_one_word_name_gets_no_first_name_question(client, cal, stt, vad, llm):
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Chris", day, at), _reply("Thanks.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Chris, that day at that time.", "C, H, R, I, S."]}
+    done = _turns(client, 2)
+    assert done[2]["text"] == readback_line("Chris", day, at)
+
+
+def test_scripted_first_name_lines_match_the_code():
+    # D-042: each booking call with a two-word name spells its first name, and
+    # "only_if_agent_said" waits for the exact ending of code's letters line.
+    from clinic_voice.booking import letters_from_words
+    import pathlib, re
+    calls = json.loads((pathlib.Path(__file__).parents[1] / "scripts/eval/calls.json").read_text())["calls"]
+    cue = letters_line("x").split(". ", 1)[1]
+    checked = 0
+    for c in calls:
+        name = c["expect"].get("name")
+        if not (c["expect"].get("booked") and name and len(name.split()) > 1):
+            continue
+        # "double E" reaches code as Deepgram writes it (D-038): two letters
+        spelled = [letters_from_words(re.sub(r"double (\w)", r"\1 \1", t["say"])) for t in c["turns"]]
+        assert name.split()[0].lower() in spelled and name.split()[-1].lower() in spelled, c["name"]
+        assert all(t["only_if_agent_said"] == cue for t in c["turns"] if "only_if_agent_said" in t)
+        checked += 1
+    assert checked == 3

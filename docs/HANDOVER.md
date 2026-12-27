@@ -219,8 +219,14 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    day list say so, the scorer excludes them. Startup no longer crashes
    seeding demo bookings on a holiday. A startup warning from 2 November
    2027: add 2028's dates from nsw.gov.au. 643 tests pass.
-   NEXT: a full scripted run of D-038 to D-041, Tuesday 29 to Thursday
-   31 December Sydney time (Monday 28 is a holiday; Friday 1 January too).
+   D-042: after the surname, a two-word name's first name is spelled
+   too ("And could you spell your first name?"), with the same say-back
+   and give-up rules; setting spell_first_names. Scripted calls spell
+   first names; the runner's only_if_agent_said says "Yes, that's
+   right." only when the letters were said back.
+   NEXT: make the audio for the new lines (make_audio.py, free), then a
+   full scripted run of D-038 to D-042, Tuesday 29 to Thursday 31
+   December Sydney time (Monday 28 is a holiday; Friday 1 January too).
    Paid, ask first; keep the Mac awake: it slept mid-command on 12-26.
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).

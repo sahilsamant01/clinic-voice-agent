@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     llm_first_text_s: float = Field(default=0.9, ge=0)
     # D-036: ask the caller to spell their surname before the read-back.
     spell_names: bool = True
+    spell_first_names: bool = True   # D-042: after the surname, the first name of a two-word name
     llm_history_turns: int = Field(default=10, gt=0)
     # Spoken replies (D-010). Australian voices: aura-2-theia-en, aura-2-hyperion-en.
     tts_url: str = "wss://api.au.deepgram.com/v1/speak"   # Australian endpoint (D-031)

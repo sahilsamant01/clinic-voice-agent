@@ -187,12 +187,13 @@ def letters_from_words(text: str) -> str | None:
     return "".join(runs[0]).lower()
 
 
-def spelled_name(name: str, letters: str) -> str:
-    """D-036: the name with its last word as the caller spelled it. The
-    same letters keep the heard word (and its capitals, as in McDonald)."""
+def spelled_name(name: str, letters: str, word: int = -1) -> str:
+    """D-036: the name with its last word (D-042: or the first, word=0) as
+    the caller spelled it. The same letters keep the heard word (and its
+    capitals, as in McDonald)."""
     words = name.split()
-    if words[-1].casefold() != letters.casefold():
-        words[-1] = letters.capitalize()
+    if words[word].casefold() != letters.casefold():
+        words[word] = letters.capitalize()
     return " ".join(words)
 
 
@@ -215,14 +216,21 @@ class BookingState:
     spell_asked: int = 0            # D-036: times code asked for the spelling
     name_heard: str | None = None   # D-036: the name before spelling; the model may repeat it
     candidate: str | None = None    # D-038: a spelled name that changes the heard one, said back first
+    spell_word: int = -1            # D-042: the word being spelled: -1 the surname (or a one-word name), 0 the first name
+    surname_spelled: str | None = None  # D-042: the surname's result, once the first name is being spelled
+    spell_first: bool = True        # D-042: setting spell_first_names
+    names_heard: set = field(default_factory=set)  # D-042: every version before a spelling changed it (casefolded)
     facts: dict = field(default_factory=lambda: {"ok": 0, "missing": 0, "invalid": 0})
 
     def merge(self, f: Facts) -> None:
         """Latest wins; a field the line left out (null) keeps what we have."""
         if f.name is not None and not self._stale(f.name):
-            if self.spelled is not None and f.name.casefold() != (self.name or "").casefold():
+            spelling_done = self.spelled is not None or self.surname_spelled is not None
+            if spelling_done and f.name.casefold() != (self.name or "").casefold():
                 # D-036: a different name after spelling: spell the new one.
                 self.spelled, self.spell_asked, self.name_heard = None, 0, None
+                self.spell_word, self.surname_spelled = -1, None   # D-042: from the surname again
+                self.names_heard.clear()
             self.name = f.name
         if f.date is not None:
             self.date = f.date
@@ -230,9 +238,10 @@ class BookingState:
             self.time = f.time
 
     def _stale(self, name: str) -> bool:
-        """D-036: the model repeating the name as heard before it was spelled."""
-        return (self.spelled == "yes" and self.name_heard is not None
-                and name.casefold() == self.name_heard.casefold())
+        """D-036: the model repeating the name as heard before it was spelled.
+        D-042: any earlier version, as two words may each have been changed."""
+        return ("yes" in (self.spelled, self.surname_spelled)
+                and name.casefold() in self.names_heard)
 
     def spelling_answered(self) -> bool:
         """D-036: code asked for the spelling and is waiting for it."""
@@ -247,10 +256,9 @@ class BookingState:
         "confirm" (D-038: a change, said back first), "again" (ask once
         more) or "unclear" (asked twice: keep the heard name)."""
         if letters and self.name:
-            spelled = spelled_name(self.name, letters)
+            spelled = spelled_name(self.name, letters, self.spell_word)
             if spelled == self.name:
-                self.spelled = "yes"
-                return "yes"
+                return self._done("yes")
             # Deepgram mishears letters too (E as A or P): a changed name
             # is said back, so a wrong spelling is never booked unheard.
             self.candidate = spelled
@@ -262,16 +270,29 @@ class BookingState:
         yes takes the spelled name; anything else counts as no."""
         candidate, self.candidate = self.candidate, None
         if is_yes(caller_text) and not is_no(caller_text):
+            self.names_heard.add(self.name.casefold())
             self.name_heard, self.name = self.name, candidate
-            self.spelled = "yes"
-            return "yes"
+            return self._done("yes")
         return self._try_again()
 
     def _try_again(self) -> str:
         if self.spell_asked >= 2:
-            self.spelled = "unclear"
-            return "unclear"
+            return self._done("unclear")
         return "again"
+
+    def _done(self, result: str) -> str:
+        """One word's spelling is over. D-042: after the surname of a name
+        of two or more words, the first name is spelled next."""
+        self.spelled = result
+        if self.spell_first and self.spell_word == -1 and self.name and len(self.name.split()) > 1:
+            self.surname_spelled, self.spelled, self.spell_asked, self.spell_word = result, None, 0, 0
+        return result
+
+    def spelling_codes(self) -> tuple[str | None, str | None]:
+        """For logs: (surname or one-word name, first name) spelling results."""
+        if self.spell_word == 0:
+            return self.surname_spelled, self.spelled
+        return self.spelled, None
 
     def count(self, status: str) -> None:
         self.facts[status] += 1
@@ -298,7 +319,8 @@ class BookingState:
         """For logs: which details are known, never what they are."""
         return {"name": self.name is not None, "date": self.date is not None,
                 "time": self.time is not None, "check": self.last_check, "facts": dict(self.facts),
-                "booked": self.booked is not None, "callback": self.callback, "spelled": self.spelled,
+                "booked": self.booked is not None, "callback": self.callback,
+                "spelled": self.spelling_codes()[0], "first_spelled": self.spelling_codes()[1],
                 "confirming": self.candidate is not None}
 
 

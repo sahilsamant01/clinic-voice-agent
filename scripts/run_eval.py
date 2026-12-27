@@ -150,8 +150,15 @@ async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str, str]]:
         tasks = [asyncio.create_task(call.send_mic()), asyncio.create_task(call.receive())]
         results = []
         last = 0  # the greeting is turn 0
+        spoken = 0
         for n, line in enumerate(spec["turns"], start=1):
             cut_ms = line.get("interrupt_after_ms")
+            if cue := line.get("only_if_agent_said"):
+                # D-042: a line said only when the agent's last reply asks for it
+                # ("Is that right?" comes only when the spelling changed the name).
+                await call.finished(last)
+                if cue not in call.replies.get(last, ""):
+                    continue
             if cut_ms:
                 await call.until(
                     lambda: call.page.turn == last and call.page.playing
@@ -163,13 +170,14 @@ async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str, str]]:
             call.mic.extend(frames_of(audio_path(spec["name"], n, spec["voice"], line["say"])))
             await call.until(lambda: call.latest_turn() > last, f"the server to hear line {n}")
             last = call.latest_turn()
+            spoken += 1
             results.append((line["say"], call.heard.get(last, ""), last))
         await call.finished(last)
         await ws.send(json.dumps({"type": "stop"}))
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10)
-        extra = len(call.heard) - len(spec["turns"])
+        extra = len(call.heard) - spoken
         if extra:
-            print(f"      ! server counted {len(call.heard)} turns for {len(spec['turns'])} lines")
+            print(f"      ! server counted {len(call.heard)} turns for {spoken} lines")
         # Each line with what the agent said back (heard may be cut short by a later reply).
         return [(said, heard, call.replies.get(turn, ""), turn in call.by_code) for said, heard, turn in results]
 
