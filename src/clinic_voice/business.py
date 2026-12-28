@@ -97,9 +97,10 @@ class Calendar(BaseModel):
         return timedelta(days=self.book_ahead_days)
 
     # The same facts in words, so no sentence repeats them by hand.
-    def hours_words(self) -> str:
-        """'9am to 5pm'."""
-        return f"{_clock(self.opens)} to {_clock(self.closes)}"
+    def hours_words(self, spaced: bool = False) -> str:
+        """'9am to 5pm' (the prompt), or spaced '9 am to 5 pm' (the note,
+        which says every time that way)."""
+        return f"{_clock(self.opens, spaced)} to {_clock(self.closes, spaced)}"
 
     def days_words(self) -> str:
         """'Monday to Friday' for a run of three or more days in a row,
@@ -110,17 +111,70 @@ class Calendar(BaseModel):
             return f"{names[0]} to {names[-1]}"
         return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
+    def _quarters_line_up(self) -> bool:
+        """The named words ('on the hour or half hour') are true only when
+        the slots start at those points: 9:15 opening with 30-minute slots
+        starts at 9:15, 9:45, ..."""
+        return self.slot_minutes in (15, 30, 60) and self.opens.minute % self.slot_minutes == 0
+
+    def every_words(self) -> str:
+        """How often a run of free times repeats: 'every half hour'."""
+        named = {60: "every hour", 30: "every half hour", 15: "every quarter hour"}
+        return named.get(self.slot_minutes, f"every {self.slot_minutes} minutes")
+
+    def starts_words(self) -> str:
+        """When appointments may start: 'on the hour or half hour'."""
+        if self._quarters_line_up():
+            return {60: "on the hour", 30: "on the hour or half hour",
+                    15: "on the hour, quarter past, half past or quarter to"}[self.slot_minutes]
+        return f"every {self.slot_minutes} minutes from {_clock(self.opens, True)}"
+
+
+MAX_NAME_CHARS = 40   # a name said aloud: longer is a sentence, not a name
+MAX_RULES = 10
+
 
 class Business(BaseModel):
+    """D-044 step 2: who the business is, in the words callers hear. The
+    sentences around these words stay in code, where tests see them."""
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    kind: str = Field(max_length=MAX_NAME_CHARS)     # "a small medical clinic": the prompt's first line
+    called: str = Field(max_length=MAX_NAME_CHARS)   # "the clinic": what callers hear
+    team: str = Field(max_length=MAX_NAME_CHARS)     # "the clinic team": who calls back
+    rules: list[str] = Field(max_length=MAX_RULES)   # this business's own rules for the prompt
     calendar: Calendar
 
+    @field_validator("kind", "called", "team")
+    @classmethod
+    def _words(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("must not be blank")
+        if "\n" in v or v != v.strip():
+            raise ValueError("must be one line with no spaces around it")
+        return v
 
-def _clock(t: time) -> str:
+    @field_validator("rules")
+    @classmethod
+    def _rules(cls, v: list[str]) -> list[str]:
+        for rule in v:
+            if not rule.strip():
+                raise ValueError("a rule is blank")
+            if "\n" in rule:
+                raise ValueError("each rule must be one line")
+        return v
+
+
+def cap(words: str) -> str:
+    """A capital letter where the words start a sentence: 'The clinic',
+    'Harbour Medical' unchanged."""
+    return words[:1].upper() + words[1:]
+
+
+def _clock(t: time, spaced: bool = False) -> str:
     hour = t.hour % 12 or 12
     mins = f":{t.minute:02d}" if t.minute else ""
-    return f"{hour}{mins}{'am' if t.hour < 12 else 'pm'}"
+    return f"{hour}{mins}{' ' if spaced else ''}{'am' if t.hour < 12 else 'pm'}"
 
 
 def load_business(path: Path) -> Business:

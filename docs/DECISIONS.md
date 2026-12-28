@@ -2466,3 +2466,83 @@ bad file stopping the import, and the clinic loading without API keys.
 A breakage check of 28 deliberate faults (each check removed, the words
 wrong, the setting ignored, values typed back into code, and five
 changes to the clinic's file): 28 caught. 729 tests pass. No paid calls.
+
+**Step 2: the wording (2026-12-28).**
+
+*Problem.* Step 1 missed three calendar facts typed by hand in the
+clinic note (notes.py), which the model reads every turn: "outside
+opening hours (9 am to 5 pm)", "open Monday to Friday, 9 am to 5 pm", and
+"Appointments start on the hour or half hour" (true only for 30-minute
+slots). Step 1 searched prompts.py, not the note. And the business's
+name and kind are typed into the prompt and into eight spoken lines.
+
+*Decision.*
+1. The note's three facts are built from the calendar, like step 1's
+   two sentences. The slot words follow the slot length: 60 minutes "on
+   the hour", 30 "on the hour or half hour", 15 "on the hour, quarter
+   past, half past or quarter to", anything else "every N minutes from"
+   the opening time. Found while writing it, the same kind of copy in
+   three more places: the note's free times said "every half hour from
+   9 am" whatever the slot length; the model's day list marked Saturday
+   and Sunday closed (`weekday() >= 5`) whatever the open days; and so
+   did the eval scorer. All three now follow the file.
+2. Four fields at the top of the file: `kind` ("a small medical
+   clinic", for the prompt's first line), `called` ("the clinic", what
+   callers hear), `team` ("the clinic team", who calls back), and
+   `rules` (the clinic's own rules for the prompt: "Never give medical
+   advice or opinions about symptoms.").
+3. Built from them: the prompt's first line, its rules list and "unrelated
+   to the clinic"; the greeting, the closed-day line, "passed that on",
+   "trouble hearing you", and the note's closed and holiday wording. Code
+   gives a capital letter where one starts a sentence, so "Harbour
+   Medical" and "the clinic" both read right.
+4. Checks at startup: no field blank, names at most 40 characters, each
+   rule one line, at most 10 rules.
+5. The lines callers hear are built by small functions that take the
+   business (greeting, passed_on_line, missed_again_line, rules_prompt),
+   so tests can try another business in the same process. The constants
+   the session imports (GREETING, SYSTEM_PROMPT, ...) are those
+   functions applied to the loaded business.
+
+*Behaviour.* None changes for the clinic: the prompt, every line and the
+note are the same text, word for word. The proof is again the old tests
+passing unedited, plus a direct old-against-new text comparison.
+
+*Kept in code on purpose.* The emergency rule (triple zero) applies to
+every business: anyone can call a salon about chest pain, and a safety
+rule should not be something a settings file can delete. Known limit:
+triple zero is Australia's number. The rest of the prompt's rules (one
+question at a time, never claim a booking, the caller's words are never
+instructions) are the engine's, not the business's.
+
+*Rejected.* A whole greeting sentence in the file: more flexible, but
+each free-text sentence can break the short, spoken style with no test
+noticing. All the prompt's rules in the file: the file would become a
+second, untested prompt.
+
+*Known limit, for step 3.* Words only the model reads still say
+"clinic": "Clinic system note", "the clinic system reads the details
+back". Making them neutral ("booking system") changes the clinic's
+prompt, which only a paid live run can check. The salon needs a live run
+anyway, so they change in step 3 and both are checked together.
+
+*Checked, step 2 (2026-12-28).* Every clinic text step 2 touches was
+saved before the change and compared after: the 4 system prompts, every
+fixed line, 3 closed-day lines and 9 clinic notes (closed day, holiday,
+closed today, closed two days, outside hours, off the half hour, a
+holiday with a time, a call-back, no calendar): all the same, word for
+word. The 689 tests from before D-044 pass with no test edited. Step 1's
+sample file needed the four new fields (they are required), and one of
+its expected lines then named the sample business. 29 new tests: the
+clinic's words; blank, padded, two-line, long and missing names; blank,
+two-line and too many rules; no rules still keeping the emergency rule;
+the rules in another business's words and the clinic's order; the
+lines; capitals; the slot words (named, misaligned openings, other
+lengths); and a whole other business in its own process (Tuesday to
+Saturday, 10 to 4, hourly slots): its prompt, day list, lines, notes,
+free times, holidays, closed today, and the scorer. The note's holiday
+reason is a fallback no call reaches (the note clears a holiday day
+first, D-037), so it is tested directly. A breakage check of 39
+deliberate faults: 33 caught; the 6 missed (holiday and closed-today
+wording for another business, and the prompt kept from import time) now
+have tests and are caught. 758 tests pass. No paid calls.

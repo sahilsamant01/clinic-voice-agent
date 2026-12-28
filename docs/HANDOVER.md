@@ -238,8 +238,13 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    startup; BUSINESS_FILE picks the file (no keys needed). The prompt's
    "9am to 5pm" and the closed-day line's "Monday to Friday" are built
    from it. Holidays are now added in the file. Clinic behaviour
-   unchanged. 729 tests. Next steps: wording (step 2), the salon and
-   service types (step 3, its own plan).
+   unchanged. 729 tests.
+   D-044 step 2: the business's words come from the file too: kind,
+   called, team and its own rules (the emergency rule stays in code).
+   Calendar facts still typed by hand in the note, the day list and the
+   scorer now follow the file. Clinic texts unchanged word for word. 758
+   tests. Known limit: model-only labels still say "clinic system".
+   Next: step 3, the salon and service types (its own plan).
    NEXT: a full scripted run of D-038 to D-043, Tuesday 29 to Thursday 31
    December Sydney time (Monday 28 is a holiday; Friday 1 January too).
    Paid, ask first; keep the Mac awake: it slept mid-command on 12-26.

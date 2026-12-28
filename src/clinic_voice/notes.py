@@ -7,18 +7,21 @@ from a date. A time is called free or taken only after code checked it.
 """
 from datetime import date, datetime, time, timedelta
 
+from clinic_voice import business
+from clinic_voice.business import cap
 from clinic_voice.appointments import SLOT, Appointments, TZ, day_reason, holiday_name, is_open
 from clinic_voice.booking import BookingState, day_from_words, sayable_name, time_asked, time_from_words, today_named
 
 NEXT_DAYS = 3        # with no day known: this many open days, first free run of morning and afternoon
 LIST_UP_TO = 4       # a run this short is said time by time ("every half hour" hid 10 am)
 
+# D-044: {hours}, {starts} and {called} come from the business file.
 _WHY = {
-    "outside_hours": "{t} is outside opening hours (9 am to 5 pm).",
-    "off_boundary": "Appointments start on the hour or half hour.",
+    "outside_hours": "{t} is outside opening hours ({hours}).",
+    "off_boundary": "Appointments start {starts}.",
     "past": "{t} on {d} has already passed.",
     "too_far": "{d} is too far ahead to book.",
-    "holiday": "{d} is a public holiday; the clinic is closed.",
+    "holiday": "{d} is a public holiday; {called} is closed.",
     "taken": "{t} on {d} is taken.",
 }
 
@@ -48,7 +51,7 @@ def _say_run(run: list[datetime]) -> str:
     first, last = spoken_time(run[0].time()), spoken_time(run[-1].time())
     if len(run) <= LIST_UP_TO:
         return ", ".join(spoken_time(s.time()) for s in run)
-    return f"every half hour from {first} to {last}"
+    return f"{business.BUSINESS.calendar.every_words()} from {first} to {last}"   # D-044
 
 
 def free_ranges(slots: list[datetime]) -> str:
@@ -60,13 +63,14 @@ def free_ranges(slots: list[datetime]) -> str:
 def clinic_note(state: BookingState, caller_text: str, today: date, days: set[date],
                 appointments: Appointments | None, now: datetime) -> str:
     head = "Clinic system note (from code and the calendar, not from the caller):"
+    biz = business.BUSINESS   # D-044: the business's words
     if state.booked:
         _, d, t = state.booked
         return "\n".join([head, f"- Booked by the clinic system: {spoken_day(d)} at {spoken_time(t)}.",
                            "- Ask next for: nothing; ask if they need anything else."])
     if state.callback:
         # D-028: they want an existing booking changed; nothing more to book.
-        return "\n".join([head, "- The caller wants to change an existing booking. The clinic team will "
+        return "\n".join([head, f"- The caller wants to change an existing booking. {cap(biz.team)} will "
                                  "call them back. Don't offer times or ask for booking details.",
                            "- Ask next for: nothing; ask if they need anything else."])
     if state.pending:
@@ -82,8 +86,9 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
     unbookable = None
     if day and (why := day_reason(day, now)):
         unbookable = f"- The caller asked for {spoken_day(day)}: " + (
-            f"the clinic is closed on {day:%A}s; open Monday to Friday, 9 am to 5 pm." if why == "closed"
-            else f"the clinic is closed for the {holiday_name(day)} public holiday." if why == "holiday"
+            f"{biz.called} is closed on {day:%A}s; open {biz.calendar.days_words()}, "
+            f"{biz.calendar.hours_words(spaced=True)}." if why == "closed"
+            else f"{biz.called} is closed for the {holiday_name(day)} public holiday." if why == "holiday"
             else "that is too far ahead to book.")
         day = None
     # D-034: a clear time in the caller's words is checked now, so the note
@@ -107,11 +112,11 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
         # D-041: a public holiday is closed too, today or tomorrow.
         tomorrow = today + timedelta(days=1)
         if is_open(tomorrow):
-            lines.append(f"- The clinic is closed today ({_closed_label(today)}). "
+            lines.append(f"- {cap(biz.called)} is closed today ({_closed_label(today)}). "
                          f"Tomorrow, {spoken_day(tomorrow)}, it is open.")
         else:
             next_open = next(today + timedelta(days=n) for n in range(2, 15) if is_open(today + timedelta(days=n)))
-            lines.append(f"- The clinic is closed today ({_closed_label(today)}) and tomorrow "
+            lines.append(f"- {cap(biz.called)} is closed today ({_closed_label(today)}) and tomorrow "
                          f"({_closed_label(tomorrow)}). The next day it is open is "
                          f"{spoken_day(next_open)}; that is not tomorrow.")
     if day is None and today_named(caller_text, today):
@@ -155,8 +160,10 @@ def _calendar_lines(day, when, days, appointments, now) -> list[str]:
         why = appointments.check(datetime.combine(day, when, tzinfo=TZ), now)
         if why is None:
             return [f"- {spoken_time(when)} on {spoken_day(day)} is free."]
+        cal = business.BUSINESS.calendar
         out.append("- " + _WHY.get(why, "{t} on {d} cannot be booked.").format(
-            t=spoken_time(when), d=spoken_day(day)))
+            t=spoken_time(when), d=spoken_day(day), hours=cal.hours_words(spaced=True),
+            starts=cal.starts_words(), called=business.BUSINESS.called))
     free = appointments.free_slots(day, now)
     if not free:
         return out + [f"- No free times on {spoken_day(day)}."]

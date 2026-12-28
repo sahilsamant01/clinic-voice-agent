@@ -2,6 +2,15 @@
 # Checked at startup: a missing, misspelt or impossible value stops the
 # server with the field's name, before any call.
 
+# Who answers, in the words callers hear. The sentences around these words
+# are in code (prompts.py, notes.py), where tests see them.
+kind = "a small medical clinic"      # "You are the receptionist answering the phone for ..."
+called = "the clinic"                # "you've reached the clinic", "the clinic is closed"
+team = "the clinic team"             # "the clinic team will call you back"
+# This business's own rules, added to the prompt. The emergency rule
+# (triple zero) is in code for every business, so it can't be deleted here.
+rules = ["Never give medical advice or opinions about symptoms."]
+
 [calendar]
 timezone = "Australia/Sydney"
 opens = "09:00"
