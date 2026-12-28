@@ -1,0 +1,48 @@
+# The clinic (D-044). One file per business; BUSINESS_FILE picks which.
+# Checked at startup: a missing, misspelt or impossible value stops the
+# server with the field's name, before any call.
+
+[calendar]
+timezone = "Australia/Sydney"
+opens = "09:00"
+closes = "17:00"
+open_days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
+slot_minutes = 30
+book_ahead_days = 60
+
+# D-041: NSW public holidays, copied from nsw.gov.au/about-nsw/public-holidays
+# (page updated 2026-12-15). An "additional day" (the weekday a weekend
+# holiday moves to) carries the holiday's name. The Bank Holiday is not a
+# public holiday. Add each new year's dates from that page, then move
+# holidays_until to the year's end. The server warns at startup when the
+# list doesn't reach as far ahead as callers can book.
+holidays_until = 2027-12-31
+
+[calendar.holidays]
+2026-01-01 = "New Year's Day"
+2026-01-26 = "Australia Day"
+2026-04-03 = "Good Friday"
+2026-04-04 = "Easter Saturday"
+2026-04-05 = "Easter Sunday"
+2026-04-06 = "Easter Monday"
+2026-04-25 = "Anzac Day"
+2026-04-27 = "Anzac Day"
+2026-06-08 = "King's Birthday"
+2026-10-05 = "Labour Day"
+2026-12-25 = "Christmas Day"
+2026-12-26 = "Boxing Day"
+2026-12-28 = "Boxing Day"
+2027-01-01 = "New Year's Day"
+2027-01-26 = "Australia Day"
+2027-03-26 = "Good Friday"
+2027-03-27 = "Easter Saturday"
+2027-03-28 = "Easter Sunday"
+2027-03-29 = "Easter Monday"
+2027-04-25 = "Anzac Day"
+2027-04-26 = "Anzac Day"
+2027-06-14 = "King's Birthday"
+2027-10-04 = "Labour Day"
+2027-12-25 = "Christmas Day"
+2027-12-26 = "Boxing Day"
+2027-12-27 = "Christmas Day"
+2027-12-28 = "Boxing Day"

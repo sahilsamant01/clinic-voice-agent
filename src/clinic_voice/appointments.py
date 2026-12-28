@@ -5,45 +5,33 @@ never by the model (THREAT T-002: the model proposes, code decides).
 Bookings live in a local SQLite file; a UNIQUE start time means the file
 itself refuses a double booking.
 
-Concrete for one clinic for now. Hours and slot length move to a config
-file when a second business (the salon) needs them.
+The hours, open days, slot length and holidays come from the business
+file (D-044); the rules that use them are here.
 """
 
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-TZ = ZoneInfo("Australia/Sydney")
-OPEN = time(9, 0)
-CLOSE = time(17, 0)
-SLOT = timedelta(minutes=30)
-WORKDAYS = {0, 1, 2, 3, 4}           # Monday..Friday
-MAX_AHEAD = timedelta(days=60)
-MAX_NAME = 80
+from clinic_voice.business import BUSINESS
 
-# D-041: NSW public holidays, copied from nsw.gov.au/about-nsw/public-holidays
-# (page updated 2026-12-15). An "additional day" (the weekday a weekend
-# holiday moves to) carries the holiday's name. The Bank Holiday is not a
-# public holiday. Add each new year's dates from that page.
-HOLIDAYS = {
-    date(2026, 1, 1): "New Year's Day", date(2026, 1, 26): "Australia Day",
-    date(2026, 4, 3): "Good Friday", date(2026, 4, 4): "Easter Saturday",
-    date(2026, 4, 5): "Easter Sunday", date(2026, 4, 6): "Easter Monday",
-    date(2026, 4, 25): "Anzac Day", date(2026, 4, 27): "Anzac Day",
-    date(2026, 6, 8): "King's Birthday", date(2026, 10, 5): "Labour Day",
-    date(2026, 12, 25): "Christmas Day", date(2026, 12, 26): "Boxing Day",
-    date(2026, 12, 28): "Boxing Day",
-    date(2027, 1, 1): "New Year's Day", date(2027, 1, 26): "Australia Day",
-    date(2027, 3, 26): "Good Friday", date(2027, 3, 27): "Easter Saturday",
-    date(2027, 3, 28): "Easter Sunday", date(2027, 3, 29): "Easter Monday",
-    date(2027, 4, 25): "Anzac Day", date(2027, 4, 26): "Anzac Day",
-    date(2027, 6, 14): "King's Birthday", date(2027, 10, 4): "Labour Day",
-    date(2027, 12, 25): "Christmas Day", date(2027, 12, 26): "Boxing Day",
-    date(2027, 12, 27): "Christmas Day", date(2027, 12, 28): "Boxing Day",
-}
-HOLIDAYS_UNTIL = date(2027, 12, 31)   # the list is complete up to here
+# D-044: the calendar's rules come from the business file
+# (businesses/clinic.toml), checked at startup. The names stay here so
+# every other module keeps importing them from this one.
+_CAL = BUSINESS.calendar
+TZ = _CAL.tz
+OPEN = _CAL.opens
+CLOSE = _CAL.closes
+SLOT = _CAL.slot
+WORKDAYS = _CAL.workdays
+MAX_AHEAD = _CAL.max_ahead
+MAX_NAME = 80                         # an engine limit, not the business's
+
+# D-041: public holidays with names; the list and its sources are in the
+# business file. HOLIDAYS_UNTIL: the list is complete up to here.
+HOLIDAYS = dict(_CAL.holidays)
+HOLIDAYS_UNTIL = _CAL.holidays_until
 
 # Reasons check() and Refused give, as stable codes for code to act on.
 REASONS = ("closed", "holiday", "outside_hours", "off_boundary", "past", "too_far", "taken", "bad_name")

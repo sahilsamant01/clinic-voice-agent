@@ -45,7 +45,7 @@ and it never lists the fields.
 - answer: your spoken reply, following the rules above.
 - name: the caller's own name as they said it in this call, or null.
 - date: copy the YYYY-MM-DD of the day they asked for from the list below, or null. Never work a date out yourself.
-- time: 24-hour HH:MM, or null. The clinic is open 9am to 5pm, so "two" means 14:00 and "half nine" means 09:30.
+- time: 24-hour HH:MM, or null. The clinic is open {hours}, so "two" means 14:00 and "half nine" means 09:30.
 - Give the latest details the caller has stated anywhere in this call. If they changed one, give the new one.
 - Only what the caller said. Never copy details from your own replies.
 - readback: "yes" or "no" only when the caller is answering "Shall I book that?", otherwise null.
@@ -70,7 +70,10 @@ def system_prompt(today) -> str:
             tags.append("closed, public holiday")   # D-041
         tag = f" ({', '.join(tags)})" if tags else ""
         lines.append(f"{d:%A} {d.day} {d:%B} = {d.isoformat()}{tag}")
-    return SYSTEM_PROMPT + "\n" + FACTS_INSTRUCTIONS.format(days="\n".join(lines))
+    # D-044: the hours come from the business file, not typed here.
+    from clinic_voice.business import BUSINESS
+    return SYSTEM_PROMPT + "\n" + FACTS_INSTRUCTIONS.format(
+        days="\n".join(lines), hours=BUSINESS.calendar.hours_words())
 
 
 # Said when the reply fails (timeout, rate limit, outage). Fixed text, so it
@@ -121,7 +124,8 @@ def closed_day_line(day, next_open, holiday: str | None = None) -> str:
     if holiday:
         line = f"Sorry, the clinic is closed on {spoken_day(day)} for the {holiday} public holiday. "
     else:
-        line = f"Sorry, the clinic is closed on {day:%A}s. We're open Monday to Friday. "
+        from clinic_voice.business import BUSINESS   # D-044: the open days from the file
+        line = f"Sorry, the clinic is closed on {day:%A}s. We're open {BUSINESS.calendar.days_words()}. "
     if next_open is None:
         return line + "Which day would suit you?"
     return line + (f"The next day we're open is {spoken_day(next_open)}. "

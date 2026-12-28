@@ -2394,3 +2394,75 @@ no read-back). A breakage check of 17 deliberate faults: 15 caught; the
 two missed (either line's wording changed, including the promise
 dropped) now have the wording test and are caught. 689 tests pass. No
 paid calls.
+
+## D-044 The business is a file, step 1: the calendar (2026-12-28)
+
+**Problem.** The build plan says: once booking works end to end, move
+the business details into a config file, so a second business (a salon)
+can run on the same engine. Booking works. The calendar's rules are
+constants at the top of appointments.py: hours 9 to 5, Monday to Friday,
+30-minute slots, Sydney time, 60 days ahead, and D-041's NSW holidays.
+Two of these facts are also typed out by hand elsewhere: the prompt says
+"The clinic is open 9am to 5pm" and D-040's line says "We're open Monday
+to Friday". Change the hours in one place and the agent tells callers
+the old hours.
+
+**Decision.**
+1. A business file, `businesses/clinic.toml`, holds the calendar: time
+   zone, opening and closing time, open days by name, slot length in
+   minutes, how many days ahead callers can book, and the holidays with
+   their names and the date the list is complete to. Holiday sources stay
+   as comments in the file.
+2. A new module, business.py, reads it once at startup into a frozen
+   object and checks it. The server will not start if: a field is
+   missing or unknown (a misspelt name is not silently ignored), the time
+   zone does not exist, opening is not before closing, the slots don't
+   fit the day evenly, a day name is wrong or no day is open, a holiday
+   date is not a date, or days ahead is not positive. The error names the
+   field.
+3. Which file: a setting, BUSINESS_FILE, read from the environment or
+   .env. It is read on its own, without the API keys, so the calendar and
+   its tests don't need keys. The default is the clinic's file.
+4. appointments.py takes TZ, OPEN, CLOSE, SLOT, WORKDAYS, MAX_AHEAD,
+   HOLIDAYS and HOLIDAYS_UNTIL from that object. Every other module keeps
+   importing them from appointments.py, so nothing else changes.
+5. The two hand-typed sentences are built from the same values: "open
+   9am to 5pm" from the hours, "open Monday to Friday" from the open days
+   (a run of days says "Monday to Friday", others are listed: "Monday,
+   Wednesday and Friday").
+
+**Behaviour.** None changes for the clinic: same prompt word for word,
+same lines, same slots. The proof is the 689 tests passing without edits.
+
+**Rejected.** Passing a business object through every function: cleaner,
+and two businesses could share one server, but it touches about 140
+lines and nearly every test. One number does one job, so one business
+per server is enough. YAML: a new dependency. JSON: no comments, and the
+holiday list needs its sources beside it. TOML is built into Python
+(tomllib); pydantic, already used for settings, does the checks.
+
+**Known limit.** Holidays belong to a place, not a business: a salon in
+Melbourne needs Victoria's. For now each business file carries its own
+list.
+
+**Not in this change.** The wording (business name and kind, greeting,
+the clinic-only rules such as triple zero): step 2. The salon file and
+service types (a haircut and a colour take different times, which is a
+new feature, not a move): step 3, planned on its own. Engine limits stay
+in code: the name length cap, the 14 days offered to the model.
+
+**Checked (2026-12-28).** The file's values equal the old constants (all
+eight), and the prompt and the closed-day line are the same text, word
+for word, as before (three dates, three lines). The 689 old tests pass
+with no test edited. 40 new tests: the clinic file; another file's
+values; a missing file, bad TOML, a missing field, a misspelt field, an
+unknown table, a time zone that doesn't exist, opens not before closes,
+slots that don't fit, seconds, a time that isn't one, zero or negative
+slots and days ahead, a slot written as text, bad, repeated or no open
+days, a bad holiday date, a blank holiday name; the hours and days in
+words (noon, midnight, minutes, runs and lists); the prompt and the line
+using another file's hours and days; BUSINESS_FILE picking the file, a
+bad file stopping the import, and the clinic loading without API keys.
+A breakage check of 28 deliberate faults (each check removed, the words
+wrong, the setting ignored, values typed back into code, and five
+changes to the clinic's file): 28 caught. 729 tests pass. No paid calls.

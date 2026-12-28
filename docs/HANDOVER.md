@@ -214,7 +214,7 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    next open day (the model's day not taken); a weekend note names
    tomorrow too. 628 tests pass. short-answers books only on a Mon-Thu
    run now.
-   D-041: NSW public holidays (2026-2027 list in appointments.py) are
+   D-041: NSW public holidays (2026-2027 list, now in the business file) are
    closed days: no slots, code's line names the holiday, notes and the
    day list say so, the scorer excludes them. Startup no longer crashes
    seeding demo bookings on a holiday. A startup warning from 2 November
@@ -233,6 +233,13 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    spells the surname, then says "Thanks, I've passed that on."; the
    saved call-back carries the spelled name. Scripted cancel and move
    spell (cued lines), audio made. Setting callback_name. 689 tests.
+   D-044 step 1: the calendar (time zone, hours, open days, slot length,
+   days ahead, holidays) is read from businesses/clinic.toml, checked at
+   startup; BUSINESS_FILE picks the file (no keys needed). The prompt's
+   "9am to 5pm" and the closed-day line's "Monday to Friday" are built
+   from it. Holidays are now added in the file. Clinic behaviour
+   unchanged. 729 tests. Next steps: wording (step 2), the salon and
+   service types (step 3, its own plan).
    NEXT: a full scripted run of D-038 to D-043, Tuesday 29 to Thursday 31
    December Sydney time (Monday 28 is a holiday; Friday 1 January too).
    Paid, ask first; keep the Mac awake: it slept mid-command on 12-26.
