@@ -200,4 +200,13 @@ class _Choice(BaseSettings):
     business_file: Path = DEFAULT_FILE
 
 
-BUSINESS = load_business(_Choice().business_file)
+def bookings_file(business_file: Path) -> Path:
+    """D-044 step 3: each business keeps its own bookings, so a salon's are
+    never written into the clinic's calendar. The clinic's file keeps the
+    name it always had; any other gets bookings-<file name>.db."""
+    stem = Path(business_file).stem
+    return Path("data/bookings.db") if stem == "clinic" else Path(f"data/bookings-{stem}.db")
+
+
+BUSINESS_FILE = _Choice().business_file
+BUSINESS = load_business(BUSINESS_FILE)

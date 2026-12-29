@@ -1,0 +1,52 @@
+# A made-up hair salon (D-044 step 3): the second business on the same
+# engine. Run it with BUSINESS_FILE=businesses/salon.toml; its bookings go
+# to their own file (data/bookings-salon.db), not the clinic's.
+# Checked at startup like the clinic's file.
+
+kind = "a small hair salon"          # "You are the receptionist answering the phone for ..."
+called = "the salon"                 # "you've reached the salon", "the salon is closed"
+team = "the salon team"              # "the salon team will call you back"
+# The emergency rule (triple zero) is in code for every business.
+rules = ["Never give advice about skin or scalp conditions."]
+
+[calendar]
+timezone = "Australia/Sydney"
+opens = "09:00"
+closes = "17:00"
+open_days = ["Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+slot_minutes = 60
+book_ahead_days = 30
+
+# Holidays belong to the place, not the business: the same NSW list as
+# businesses/clinic.toml (sources and how to update it are there). Keep
+# the two lists the same.
+holidays_until = 2027-12-31
+
+[calendar.holidays]
+2026-01-01 = "New Year's Day"
+2026-01-26 = "Australia Day"
+2026-04-03 = "Good Friday"
+2026-04-04 = "Easter Saturday"
+2026-04-05 = "Easter Sunday"
+2026-04-06 = "Easter Monday"
+2026-04-25 = "Anzac Day"
+2026-04-27 = "Anzac Day"
+2026-06-08 = "King's Birthday"
+2026-10-05 = "Labour Day"
+2026-12-25 = "Christmas Day"
+2026-12-26 = "Boxing Day"
+2026-12-28 = "Boxing Day"
+2027-01-01 = "New Year's Day"
+2027-01-26 = "Australia Day"
+2027-03-26 = "Good Friday"
+2027-03-27 = "Easter Saturday"
+2027-03-28 = "Easter Sunday"
+2027-03-29 = "Easter Monday"
+2027-04-25 = "Anzac Day"
+2027-04-26 = "Anzac Day"
+2027-06-14 = "King's Birthday"
+2027-10-04 = "Labour Day"
+2027-12-25 = "Christmas Day"
+2027-12-26 = "Boxing Day"
+2027-12-27 = "Christmas Day"
+2027-12-28 = "Boxing Day"

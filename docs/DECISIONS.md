@@ -2546,3 +2546,77 @@ first, D-037), so it is tested directly. A breakage check of 39
 deliberate faults: 33 caught; the 6 missed (holiday and closed-today
 wording for another business, and the prompt kept from import time) now
 have tests and are caught. 758 tests pass. No paid calls.
+
+**Step 3: a second business runs (2026-12-28).**
+
+*Problem.* A salon file is not enough on its own. Three things in code
+still assume the clinic, two of them silently:
+- A caller saying a bare hour ("seven") with no am or pm: code guesses
+  the half of the day from the clinic's hours, typed by hand (1 to 8 pm,
+  9 to 11 am, booking.py). The 8th hand-typed copy of the hours.
+- Every business uses the same bookings file, `data/bookings.db`: a
+  salon's bookings would land in the clinic's calendar.
+- Demo seeding takes slot number 6 on some days: a day with fewer than
+  7 slots would stop the server at startup. Found while writing it: a
+  booking window shorter than the five seeded days would too.
+
+*Decision.*
+1. `businesses/salon.toml`, made up: "a small hair salon", called "the
+   salon", "the salon team", one rule ("Never give advice about skin or
+   scalp conditions."), Tuesday to Saturday, 9 to 5, hourly slots, 30
+   days ahead, the same NSW holidays (holidays belong to the place).
+   `BUSINESS_FILE=businesses/salon.toml` runs it.
+2. The bare-hour guess follows the opening hours: the hour and minute
+   as am, if that is within opening hours (from opening, before
+   closing); otherwise pm. 12 is still noon. For the clinic this is
+   today's answer for every hour.
+3. One bookings file per business: the clinic's file keeps
+   `data/bookings.db` (no data moves); any other business file gets
+   `data/bookings-<file name>.db`. BOOKINGS_PATH still sets a path by
+   hand.
+4. Demo seeding fits any business: a slot number past the end of a
+   short day wraps round, and a slot that can't be booked (taken by the
+   wrap, or past the booking window) is skipped.
+
+*Behaviour.* None changes for the clinic: the same prompt, lines and
+note word for word, every time read the same way, the same bookings
+file, the same demo bookings.
+
+*Rejected.* The am/pm guess as a setting in the file: one more thing to
+keep in step with the hours by hand, the kind of copy this decision
+removes. One bookings file with a business column: a schema change and
+a data migration for what one file per business already does (one
+server runs one business, step 1). Asking "morning or afternoon?" every
+time: a turn added to every call when the hours already answer it.
+
+*Known limits.* A business open both early and late (8 am to 10 pm)
+has hours where both readings are open: am wins there. Two business
+files with the same name in different folders share a bookings file.
+The salon's holiday list is a copy of the clinic's; a test keeps the
+two equal. The salon's prompt keeps the triple-zero rule, on purpose
+(step 2). The scripted eval calls are clinic calls only.
+
+*Moved to step 4.* The model-only "clinic system" labels (step 2's
+known limit) change in step 4 instead, with the paid D-038 to D-043
+live run, so one run (about 11 cents) checks both.
+
+*Not in this change.* Service types and required caller fields
+(D-045): services have different lengths, so one booking can take
+several slots, and the model's reply gets a new field.
+
+*Checked, step 3 (2026-12-28).* Saved before the change and compared
+after, 323 clinic results: step 2's 32 texts, 288 time readings (each
+hour from 1 to 12, said 12 ways, asked and not asked), the demo
+bookings for two dates, and the bookings path: all the same. The 758
+tests from before step 3 pass with no test edited. 13 new tests: the
+salon file and its prompt and greeting; its holidays equal to the
+clinic's; the bookings file for each business and the setting (follows
+BUSINESS_FILE, set by hand wins); the clinic's 12 bare hours; another
+business's hours (7:30 to 3:30: either side of opening, said am/pm
+untouched, closing time; and one closing at 11 am); demo seeding on a
+3-slot day and with a 2-day booking window; and the server starting as
+the salon in its own folder (health ok, its own bookings file seeded,
+no clinic file, the salon's greeting). A breakage check of 21
+deliberate faults: 19 caught; the 2 missed (closing time included or
+ignored by the guess, which only matters for a business closing before
+1 pm) now have a test and are caught. 771 tests pass. No paid calls.

@@ -236,7 +236,10 @@ _DEMO = [("Alex Morgan", 0, 2), ("Jordan Lee", 0, 5), ("Casey Brown", 1, 0), ("R
 
 def seed_demo(store: Appointments, now: datetime) -> int:
     """Take a few slots over the next five working days so "that one's taken"
-    can happen in a demo. Does nothing if any booking exists already."""
+    can happen in a demo. Does nothing if any booking exists already.
+    D-044 step 3: fits any business. A slot number past the end of a short
+    day wraps round, and a slot that can't be booked (taken by the wrap,
+    or beyond a short booking window) is skipped, never a startup crash."""
     if store._db.execute("SELECT 1 FROM bookings LIMIT 1").fetchone():
         return 0
     days, day = [], _local(now).date()
@@ -246,6 +249,9 @@ def seed_demo(store: Appointments, now: datetime) -> int:
             days.append(day)
     n = 0
     for name, d, slot in _DEMO:
-        store.book(slots_on(days[d])[slot], name, now)
-        n += 1
+        slots = slots_on(days[d])
+        start = slots[slot % len(slots)]
+        if store.check(start, now) is None:
+            store.book(start, name, now)
+            n += 1
     return n

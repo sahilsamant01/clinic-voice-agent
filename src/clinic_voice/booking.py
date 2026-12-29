@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from datetime import date as Date, time as Time  # fields below are named date/time
 
-from clinic_voice.appointments import TZ
+from clinic_voice.appointments import CLOSE, OPEN, TZ
 from clinic_voice.facts import Facts
 
 DAYS_OFFERED = 14   # the model may only name a day from today to today + 14
@@ -91,8 +91,10 @@ def time_from_words(text: str, asked: bool = False) -> time | None:
     """The time the caller said in their own words, only when it is clear
     (D-034): exactly one, not negated or a range word in its own clause.
     A bare number ("Nine.") counts only when `asked`: time is the next
-    thing the agent asks for. 9-11 am, 12 and 1-8 pm unless am/pm (or
-    morning/afternoon) is said. Anything else: None (left to the model)."""
+    thing the agent asks for. With no am/pm (or morning/afternoon), the
+    hour is am if that is within opening hours, else pm, and 12 is noon
+    (D-044 step 3; for 9 to 5: 9-11 am, 1-8 pm). Anything else: None
+    (left to the model)."""
     t = text.lower().replace("\u2019", "'")
     t = re.sub(r"\b([ap])\.m\.?", r"\1m", t)  # "a.m." -> "am", so its dots end no clause
     found = list(_TIME.finditer(t))
@@ -130,7 +132,7 @@ def time_from_words(text: str, asked: bool = False) -> time | None:
     elif re.search(r"\bmorning\b", t):
         pm = False
     else:
-        pm = hour == 12 or hour <= 8  # the clinic opens 9 am to 5 pm
+        pm = hour == 12 or not OPEN <= time(hour, minute) < CLOSE  # D-044: the business's hours
     if pm and hour < 12:
         hour += 12
     elif not pm and hour == 12:

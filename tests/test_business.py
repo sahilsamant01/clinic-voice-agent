@@ -423,3 +423,152 @@ def test_another_business_end_to_end(tmp_path):
     assert "- Harbour Physio is closed today (Monday). Tomorrow, Tuesday 9 February, it is open." in t["note_closed_today"]
     assert ("- Harbour Physio is closed today (Sunday) and tomorrow (Monday). The next day it is open is "
             "Tuesday 9 February; that is not tomorrow.") in t["note_closed_two_days"]
+
+
+# Step 3: a second business runs on the same engine.
+
+SALON_FILE = DEFAULT_FILE.parent / "salon.toml"
+
+
+def test_the_salon_file_holds_the_salon():
+    b = load_business(SALON_FILE)
+    c = b.calendar
+    assert (b.kind, b.called, b.team) == ("a small hair salon", "the salon", "the salon team")
+    assert b.rules == ["Never give advice about skin or scalp conditions."]
+    assert c.open_days == ["Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    assert (c.opens, c.closes, c.slot_minutes, c.book_ahead_days) == (time(9), time(17), 60, 30)
+    assert prompts.rules_prompt(b).startswith("You are the receptionist answering the phone for a small hair salon.")
+    assert prompts.greeting(b) == "Hi, you've reached the salon. How can I help with your appointment?"
+    assert "triple zero" in prompts.rules_prompt(b)
+
+
+def test_the_salon_keeps_the_same_holidays_as_the_clinic():
+    # Holidays belong to the place: the two lists are copies, kept equal here.
+    clinic, salon = load_business(DEFAULT_FILE).calendar, load_business(SALON_FILE).calendar
+    assert salon.holidays == clinic.holidays
+    assert salon.holidays_until == clinic.holidays_until
+
+
+@pytest.mark.parametrize("path, db", [
+    ("businesses/clinic.toml", "data/bookings.db"),
+    ("/anywhere/clinic.toml", "data/bookings.db"),
+    ("businesses/salon.toml", "data/bookings-salon.db"),
+    ("/tmp/x/harbour-physio.toml", "data/bookings-harbour-physio.db"),
+])
+def test_each_business_has_its_own_bookings_file(path, db):
+    assert business.bookings_file(Path(path)) == Path(db)
+
+
+def test_the_bookings_path_setting_follows_the_business_unless_set(tmp_path):
+    from clinic_voice.config import Settings
+    keys = {"deepgram_api_key": "dg-test-value", "groq_api_key": "gq-test-value", "_env_file": None}
+    assert Settings(**keys).bookings_path == Path("data/bookings.db")   # this process: the clinic
+    assert Settings(**keys, bookings_path=tmp_path / "mine.db").bookings_path == tmp_path / "mine.db"
+    r = _python("from clinic_voice.config import Settings; "
+                "print(Settings(_env_file=None, deepgram_api_key='dg-test-value', groq_api_key='gq-test-value').bookings_path)",
+                BUSINESS_FILE=str(SALON_FILE))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "data/bookings-salon.db"
+
+
+def test_a_bare_hour_follows_the_clinic_s_hours():
+    from clinic_voice.booking import time_from_words
+    words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+    heard = {w: time_from_words(f"{w}.", asked=True) for w in words}
+    assert heard == {w: time(h + 12 if h <= 8 else h) for h, w in enumerate(words, 1)}   # 9-11 am, 12 noon, 1-8 pm
+
+
+HOURS = r"""
+import json
+from clinic_voice.booking import time_from_words
+say = ["seven", "two", "nine", "twelve", "six", "7:15", "7:30", "7:45 pm", "seven in the evening", "three"]
+print(json.dumps({s: str(time_from_words(s + ".", asked=True)) for s in say}))
+"""
+
+
+def test_a_bare_hour_follows_another_business_s_hours(tmp_path):
+    import json
+    r = _python(HOURS, BUSINESS_FILE=str(_file(tmp_path, opens="07:30", closes="15:30", slot=30)))
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == {
+        "seven": "19:00:00",     # 7 am is before 7:30: pm
+        "7:15": "19:15:00",      # one minute-step either side of opening
+        "7:30": "07:30:00",
+        "two": "14:00:00", "nine": "09:00:00", "twelve": "12:00:00", "six": "18:00:00",
+        "7:45 pm": "19:45:00", "seven in the evening": "19:00:00",   # said: not guessed
+        "three": "15:00:00",     # 3 am is out; 3 pm is closing time (the calendar refuses it)
+    }
+
+
+SEED = r"""
+import json, tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
+from clinic_voice.appointments import TZ, Appointments, seed_demo
+now = datetime(2027, 2, 2, 8, 0, tzinfo=TZ)
+s = Appointments(Path(tempfile.mkdtemp()) / "b.db")
+n = seed_demo(s, now)
+starts = [b.start for d in range(60) for b in s.bookings_on(now.date() + timedelta(days=d))]
+print(json.dumps({"n": n, "rows": len(starts), "distinct": len(set(starts)),
+                  "last_day": max(starts).date().isoformat() if starts else None}))
+"""
+
+
+def test_demo_seeding_fits_a_short_day(tmp_path):
+    import json
+    r = _python(SEED, BUSINESS_FILE=str(_file(tmp_path, opens="10:00", closes="13:00")))   # 3 hourly slots
+    assert r.returncode == 0, r.stderr
+    t = json.loads(r.stdout)
+    assert t["n"] == t["rows"] == t["distinct"] > 0
+    assert t["n"] < 8            # a wrapped slot already taken is skipped, not a crash
+
+
+def test_demo_seeding_fits_a_short_booking_window(tmp_path):
+    import json
+    r = _python(SEED, BUSINESS_FILE=str(_file(tmp_path, ahead=2)))   # Tue 8 am: until Thu 8 am
+    assert r.returncode == 0, r.stderr
+    t = json.loads(r.stdout)
+    assert t["n"] == t["rows"] > 0
+    assert t["last_day"] <= "2027-02-04"
+
+
+SERVER = r"""
+import json, sqlite3
+from pathlib import Path
+from fastapi.testclient import TestClient
+from clinic_voice import session
+from clinic_voice.app import app
+with TestClient(app) as c:
+    ok = c.get("/health").json()
+db = Path("data/bookings-salon.db")
+print(json.dumps({"ok": ok, "salon_db": db.exists(), "clinic_db": Path("data/bookings.db").exists(),
+                  "seeded": sqlite3.connect(db).execute("SELECT COUNT(*) FROM bookings").fetchone()[0],
+                  "greeting": session.GREETING}))
+"""
+
+
+def test_the_server_starts_as_the_salon(tmp_path):
+    import json
+    root = Path(__file__).resolve().parents[1]
+    clean = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")} | {
+        "BUSINESS_FILE": str(SALON_FILE), "DEEPGRAM_API_KEY": "dg-test-value", "GROQ_API_KEY": "gq-test-value",
+        "VAD_MODEL_PATH": str(root / "models" / "silero_vad.onnx")}
+    r = subprocess.run([sys.executable, "-c", SERVER], env=clean, capture_output=True, text=True,
+                       cwd=tmp_path, timeout=60)   # its own folder: data/ is created there, not in the repo
+    assert r.returncode == 0, r.stderr
+    t = json.loads(r.stdout)
+    assert t["ok"] == {"status": "ok"}
+    assert t["salon_db"] and not t["clinic_db"]
+    assert t["seeded"] > 0
+    assert t["greeting"] == "Hi, you've reached the salon. How can I help with your appointment?"
+
+
+def test_a_bare_hour_at_closing_time_is_not_open(tmp_path):
+    # Closing time only matters for a business that closes before 1 pm.
+    import json
+    r = _python(HOURS.replace('say = [', 'say = ["ten", "eleven", '),
+                BUSINESS_FILE=str(_file(tmp_path, opens="07:00", closes="11:00")))
+    assert r.returncode == 0, r.stderr
+    t = json.loads(r.stdout)
+    assert t["ten"] == "10:00:00"
+    assert t["eleven"] == "23:00:00"   # 11 am is closing time: not an open time, so pm (both refused)

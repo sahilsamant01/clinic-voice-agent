@@ -244,10 +244,21 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    Calendar facts still typed by hand in the note, the day list and the
    scorer now follow the file. Clinic texts unchanged word for word. 758
    tests. Known limit: model-only labels still say "clinic system".
-   Next: step 3, the salon and service types (its own plan).
-   NEXT: a full scripted run of D-038 to D-043, Tuesday 29 to Thursday 31
-   December Sydney time (Monday 28 is a holiday; Friday 1 January too).
-   Paid, ask first; keep the Mac awake: it slept mid-command on 12-26.
+   D-044 step 3: a second business runs. businesses/salon.toml (made-up
+   hair salon, Tue-Sat 9-5, hourly, 30 days); run it with
+   BUSINESS_FILE=businesses/salon.toml. Fixed for it: the bare-hour
+   am/pm guess follows the opening hours (was 9-to-5 by hand); each
+   business has its own bookings file (clinic keeps data/bookings.db,
+   others data/bookings-<name>.db); demo seeding fits short days and
+   short booking windows. Clinic unchanged (323 texts, readings and
+   seeds compared). 771 tests. The salon's holiday list is a copy of
+   the clinic's, kept equal by a test.
+   NEXT: step 4, the model-only "clinic system" labels become "booking
+   system", checked together with a full scripted run of D-038 to D-043
+   (one paid run, ~11 cents): Tuesday 29 to Thursday 31 December Sydney
+   time (Monday 28 is a holiday; Friday 1 January too). Ask first; keep
+   the Mac awake: it slept mid-command on 12-26.
+   Then D-045: service types and required caller fields (own plan).
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

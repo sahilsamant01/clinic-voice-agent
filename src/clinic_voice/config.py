@@ -11,8 +11,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from clinic_voice import business
 
 
 class Settings(BaseSettings):
@@ -29,7 +31,9 @@ class Settings(BaseSettings):
     max_recording_seconds: int = Field(default=600, gt=0)
     # Per-turn latency events (step 2). Gitignored.
     latency_log_path: Path = Path("logs/latency.jsonl")
-    bookings_path: Path = Path("data/bookings.db")   # holds names: git-ignored (D-020)
+    # Holds names: git-ignored (D-020). Unset: the business's own file
+    # (D-044 step 3), data/bookings.db for the clinic.
+    bookings_path: Path | None = None
     eval_state_path: Path | None = None              # scripted eval only (D-021)
     # Web pages allowed to open the audio WebSocket (D-005). Exact match.
     # Set as JSON in .env, e.g. ALLOWED_ORIGINS='["http://localhost:8001"]'
@@ -94,6 +98,12 @@ class Settings(BaseSettings):
     # Opening silence is kept (400 > Aura's ~250 ms): it is the page's
     # cushion while Aura's first audio trickles in (D-018 live test).
     tts_max_lead_ms: int = Field(default=400, ge=0)
+
+    @model_validator(mode="after")
+    def _own_bookings(self) -> "Settings":
+        if self.bookings_path is None:
+            self.bookings_path = business.bookings_file(business.BUSINESS_FILE)
+        return self
 
 
 @lru_cache
