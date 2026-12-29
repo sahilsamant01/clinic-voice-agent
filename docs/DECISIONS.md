@@ -2620,3 +2620,84 @@ no clinic file, the salon's greeting). A breakage check of 21
 deliberate faults: 19 caught; the 2 missed (closing time included or
 ignored by the guess, which only matters for a business closing before
 1 pm) now have a test and are caught. 771 tests pass. No paid calls.
+
+**Step 4: neutral labels, and the live check (2026-12-29).**
+
+*Problem.* Five phrases only the model reads still say "clinic" (step
+2's known limit): in the prompt, "a note from the clinic system",
+"written by the clinic's computer", "the clinic system reads the details
+back"; in the note, "Clinic system note", "Booked by the clinic
+system", "the clinic system handles the answer". A salon's model would
+be told it works for a clinic. And none of D-039 to D-044 has been
+checked in a scripted run on real audio yet.
+
+*Decision.*
+1. "Clinic system" becomes "booking system" in all five places;
+   "written by the clinic's computer" becomes "written by a computer".
+   No word the model reads names the clinic any more unless it comes
+   from the business file.
+2. A test checks that the salon's prompt and notes never contain
+   "clinic".
+3. One paid scripted run (all 7 calls, about 11 cents of Deepgram, about
+   54 Groq requests on the free tier) checks this step and D-039 to
+   D-043 together, against the last run (2026-12-26). Must hold: 0 model
+   replies saying booked or confirmed, 0 wrong bookings. Compared and
+   reported: completed bookings (was 4/4), names right (3/4), call-back
+   line (2/2), and the D-039 to D-043 behaviours (a call-back saved,
+   names spelled for call-backs, first names spelled). Turn latency p95
+   (was 2070 ms) is reported, not judged: one run's p95 is noisy (D-004).
+
+*Behaviour.* Callers hear nothing different; the model reads five
+different phrases. This is the first D-044 change that is not word for
+word the same for the clinic, so a free comparison can't prove it: only
+a live run can.
+
+*Rejected.* The business's name in the labels ("the salon's booking
+system"): more words in every note, and nothing gained: the model
+already knows the business from the prompt's first line. Keeping
+"clinic" for the clinic only: two versions of the same label to test.
+Two paid runs, before and after: twice the cost to separate causes that
+may never need separating; a second run without the labels happens
+only if a model measure gets worse (ask first).
+
+*Known limit.* One run checks the labels and D-039 to D-043 together: a
+worse result can't be pinned on one change without a second run.
+
+*Checked, step 4, free (2026-12-29).* The 323 saved results from step 3,
+compared again: 15 changed (the system prompts and the notes), and in
+every one the only change is one of the five phrases; the rest are the
+same. Three test lines pinned the old words and were edited (NOTE_START
+and "Booked by" in test_audio_ws.py, "Booked by" in test_notes.py);
+before the edit 6 tests failed, all on those strings. One new test: the
+salon's prompt, facts instructions and every kind of note (asked day,
+known day, read-back, booked, call-back, holiday) never say "clinic". A
+breakage check of 6 faults (each phrase put back): 6 caught. 772 tests
+pass.
+
+*Checked, step 4, live (2026-12-29).* One paid scripted run, all 7 calls
+(logs/eval-d044.out), against 2026-12-26. Held: 0 model replies saying
+booked or confirmed, 0 wrong bookings. Same: completed 4/4, booked names
+right 3/4, call-back line 2/2. New, D-043's first live run: call-backs
+saved 2/2, reason right 2/2, name right 0/2. Turns to a booking 8, 8, 6,
+8 (was 7, 6, 6, 6: D-042's first-name spelling adds a turn). Deepgram
+behind 0, reconnects 0 (D-039). Turn latency p95 1239 ms (was 2070 ms,
+when Deepgram's finals were slow; noisy, not judged).
+
+One call got worse: off-topic. To "What's the weather like today?"
+(heard "Whatsoever like today,") the model said "I can help with that.
+What is your name?", three turns running, though each note said "Ask
+next for: the day". Free check (Groq only, 20 requests): that first
+turn sent 10 times with the old labels and 10 with the new, same words
+and note: the name asked 9/10 with the old labels, 9/10 with the new.
+So not the labels. The earlier runs were on closed days (25 and 26
+December), when the note said "closed today" instead, so this open-day
+note had not met these words in a run before.
+
+Not caused by this step, found by the run (each its own follow-up):
+- The model asks for the name against the note's "ask next" (above).
+- D-042 can make a well-heard name worse: "Jordan" (confidence 0.95) was
+  spelled back as "J, D, A, N", and the scripted caller always says yes,
+  so "Jdan Lee" was booked. A real caller would likely say no. The same
+  step fixed "Li Chen" to "Lee Chen" in another call.
+- Call-back names, both Deepgram: "N, G, U, Y, E, N" heard as "An... G U
+  Y E N" ("Sam Guyen"); "Priya Shah" heard as one word ("Priyashah").

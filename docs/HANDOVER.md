@@ -253,11 +253,21 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    short booking windows. Clinic unchanged (323 texts, readings and
    seeds compared). 771 tests. The salon's holiday list is a copy of
    the clinic's, kept equal by a test.
-   NEXT: step 4, the model-only "clinic system" labels become "booking
-   system", checked together with a full scripted run of D-038 to D-043
-   (one paid run, ~11 cents): Tuesday 29 to Thursday 31 December Sydney
-   time (Monday 28 is a holiday; Friday 1 January too). Ask first; keep
-   the Mac awake: it slept mid-command on 12-26.
+   D-044 step 4: the five model-only "clinic system" phrases say
+   "booking system" (prompt and note); the salon's model never reads
+   "clinic" (tested). Only those phrases changed (323 results compared).
+   772 tests. Live run 2026-12-29 (logs/eval-d044.out, ~11 cents):
+   0 booked/confirmed replies, 0 wrong bookings, completed 4/4, names
+   3/4, call-back line 2/2, call-backs saved 2/2 (reason 2/2, name 0/2),
+   p95 1239 ms. Off-topic call asked the name 3 times against the note;
+   a free Groq check (old vs new labels, 9/10 each) cleared the labels.
+   FOLLOW-UPS found by the run (none caused by step 4):
+   - the model asks the name when the note says ask the day (off-topic
+     call, open day, caller said "today");
+   - D-042 spelling can damage a well-heard name ("Jordan" -> "Jdan");
+     the scripted caller always says yes to a letters read-back;
+   - call-back names: Deepgram drops a first letter ("Sam Guyen") and
+     joins two words ("Priyashah").
    Then D-045: service types and required caller fields (own plan).
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).

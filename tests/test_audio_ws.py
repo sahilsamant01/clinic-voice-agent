@@ -1821,7 +1821,7 @@ def test_a_bare_number_before_the_day_is_left_to_the_model(client, stt, vad, llm
 
 # --- D-024: the clinic note on each request ---
 
-NOTE_START = "Clinic system note"
+NOTE_START = "Booking system note"   # D-044 step 4 (was "Clinic system note")
 
 
 def _tomorrow_line():
@@ -2120,7 +2120,7 @@ def test_the_note_after_a_read_back_and_after_booking(client, cal, stt, vad, llm
     _turns(client, 3)
     calls = llm["made"][0].calls
     assert "just asked to confirm" in calls[1][-1]["content"]
-    assert "Booked by the clinic system" in calls[2][-1]["content"]
+    assert "Booked by the booking system" in calls[2][-1]["content"]
     assert "Priya" not in calls[2][-1]["content"]
 
 

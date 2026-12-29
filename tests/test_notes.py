@@ -218,7 +218,7 @@ def test_after_booking(cal):
     s = BookingState(name="Priya Shah", date=FRI, time=time(10, 0))
     s.booked = s.details()
     n = note(s, cal)
-    assert "- Booked by the clinic system: Friday 18 December at 10 am." in n
+    assert "- Booked by the booking system: Friday 18 December at 10 am." in n
     assert "Priya" not in n and "anything else" in n
 
 

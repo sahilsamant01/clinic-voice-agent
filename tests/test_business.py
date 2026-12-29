@@ -572,3 +572,35 @@ def test_a_bare_hour_at_closing_time_is_not_open(tmp_path):
     t = json.loads(r.stdout)
     assert t["ten"] == "10:00:00"
     assert t["eleven"] == "23:00:00"   # 11 am is closing time: not an open time, so pm (both refused)
+
+
+SALON_WORDS = r"""
+import json
+from datetime import date, datetime, time
+from clinic_voice import prompts
+from clinic_voice.appointments import Appointments, TZ
+from clinic_voice.booking import BookingState, offered_days
+from clinic_voice.notes import clinic_note
+import tempfile; from pathlib import Path
+cal = Appointments(Path(tempfile.mkdtemp()) / "b.db")
+today, now = date(2027, 2, 3), datetime(2027, 2, 3, 10, 0, tzinfo=TZ)
+def note(st, text=""):
+    return clinic_note(st, text, today, set(offered_days(today)), cal, now)
+read = [prompts.system_prompt(today), prompts.FACTS_INSTRUCTIONS,
+        note(BookingState(), "Monday please."), note(BookingState(date=date(2027, 2, 4))),
+        note(BookingState(date=date(2027, 2, 4), time=time(10, 0), pending=("A", date(2027, 2, 4), time(10, 0)))),
+        note(BookingState(booked=("A", date(2027, 2, 4), time(10, 0)))), note(BookingState(callback=True)),
+        note(BookingState(date=date(2027, 1, 26), time=time(10, 0)))]
+print(json.dumps(read))
+"""
+
+
+def test_the_salon_s_model_never_reads_clinic():
+    # D-044 step 4: the prompt and every kind of note, as the salon's model reads them.
+    import json
+    r = _python(SALON_WORDS, BUSINESS_FILE=str(SALON_FILE))
+    assert r.returncode == 0, r.stderr
+    read = json.loads(r.stdout)
+    assert all("clinic" not in t.lower() for t in read), [t for t in read if "clinic" in t.lower()]
+    assert "Booking system note" in read[2] and "Booked by the booking system" in read[5]
+    assert "the booking system reads the details back" in read[0]

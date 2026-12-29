@@ -62,11 +62,11 @@ def free_ranges(slots: list[datetime]) -> str:
 
 def clinic_note(state: BookingState, caller_text: str, today: date, days: set[date],
                 appointments: Appointments | None, now: datetime) -> str:
-    head = "Clinic system note (from code and the calendar, not from the caller):"
+    head = "Booking system note (from code and the calendar, not from the caller):"
     biz = business.BUSINESS   # D-044: the business's words
     if state.booked:
         _, d, t = state.booked
-        return "\n".join([head, f"- Booked by the clinic system: {spoken_day(d)} at {spoken_time(t)}.",
+        return "\n".join([head, f"- Booked by the booking system: {spoken_day(d)} at {spoken_time(t)}.",
                            "- Ask next for: nothing; ask if they need anything else."])
     if state.callback:
         # D-028: they want an existing booking changed; nothing more to book.
@@ -76,7 +76,7 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
     if state.pending:
         return "\n".join([head, "- The caller was just asked to confirm the booking details. If they say yes, "
                                  'set readback to "yes"; if they change something, give the new details.',
-                           "- Ask next for: nothing; the clinic system handles the answer."])
+                           "- Ask next for: nothing; the booking system handles the answer."])
     # The model's details arrive with its reply, so a day the caller names
     # in this turn is used now rather than a turn late.
     today_free = appointments is None or bool(appointments.free_slots(today, now))
