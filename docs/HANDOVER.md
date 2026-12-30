@@ -289,7 +289,14 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    read-back and booked lines say it ("a standard consultation" at the
    clinic now). Clinic notes unchanged (38 texts compared). 854 tests,
    breakage 19/19, one free Groq check OK. NOT YET LIVE: a clinic eval
-   run (~11 cents, ask first) to show nothing got worse. Next: step 3.
+   run (~11 cents, ask first) to show nothing got worse.
+   D-046 step 3: `required` in the file (name always; salon adds phone).
+   Code asks for the number after the spelling, reads the digits from
+   the caller's words (phone.py), says them back 4-3-3 / 2-4-4, two
+   tries, then books without it. Stored only in data/; logs a code and
+   a digit count. Clinic texts unchanged. 897 tests, breakage 21/21.
+   Next: step 4 (live check: clinic eval ~11 cents, salon calls in the
+   eval, a ~1 cent Deepgram check of spoken numbers; ask before each).
    Open choices for step 3: salon asks for a phone, clinic not
    (suggested). FOLLOW-UP: the test run opens the real data/bookings.db.
    name_conf from the runs: compare it with

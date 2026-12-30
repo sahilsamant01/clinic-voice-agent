@@ -3341,3 +3341,102 @@ def test_a_service_that_runs_past_closing_is_not_read_back(client, cal, stt, vad
     replies = _turns(client, 1)
     assert replies[1]["text"] == "That one ends after we close."
     assert [b for b in cal.bookings_on(day) if b.name == "Priya Shah"] == []
+
+
+# --- D-046 step 3: a required phone number ---
+
+@pytest.fixture
+def needs_phone(tmp_path, monkeypatch):
+    """The clinic, but it requires a phone number (as the salon does)."""
+    from pathlib import Path
+    from clinic_voice import business
+    text = (Path(__file__).resolve().parents[1] / "businesses" / "clinic.toml").read_text()
+    p = tmp_path / "clinic.toml"
+    p.write_text(text.replace("\nask_service = false\n", '\nask_service = false\nrequired = ["name", "phone"]\n'))
+    monkeypatch.setattr(business, "BUSINESS", business.load_business(p))
+
+
+def _mine(cal, day):
+    return [b for b in cal.bookings_on(day) if b.name == "Priya Shah"]
+
+
+@pytest.mark.settings(**B4, eval_state_path="EVAL_TMP")
+def test_the_phone_is_asked_said_back_and_booked(client, cal, stt, vad, llm, needs_phone, tmp_path, caplog):
+    import logging
+    from datetime import time as T
+    from clinic_voice.prompts import PHONE_LINE, phone_back_line
+    caplog.set_level(logging.INFO)
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at),
+                                        _reply_s("Thanks.", at=T(4, 12)),   # the model reads digits as a time: ignored
+                                        _reply_s("Great."),
+                                        _reply_s("Great.", readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Priya Shah.", "0412 345 678.", "Yes.", "Yes."]}
+    replies = _turns(client, 4)
+    assert replies[1]["text"] == PHONE_LINE
+    assert replies[2]["text"] == phone_back_line("0412345678")
+    assert replies[3]["text"] == readback_line("Priya Shah", day, at)      # the time is still the caller's
+    assert replies[4]["text"] == booked_line(day, at)
+    [b] = _mine(cal, day)
+    assert (b.start.time(), b.phone) == (at, "0412345678")
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "phone=confirm digits=10" in logged and "phone=given" in logged
+    assert "0412" not in logged and "345 678" not in logged and "345678" not in logged
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["phone"] == "given" and "0412" not in json.dumps(row)
+
+
+@pytest.mark.settings(**B4)
+def test_after_two_misses_it_books_without_a_phone(client, cal, stt, vad, llm, needs_phone):
+    from clinic_voice.prompts import PHONE_AGAIN_LINE, PHONE_LINE
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at), _reply_s("Ok."), _reply_s("Ok."),
+                                        _reply_s("Great.", readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Priya Shah.", "I'm not sure.", "Zero four one.", "Yes."]}
+    replies = _turns(client, 4)
+    assert [replies[n]["text"] for n in (1, 2, 3, 4)] == [
+        PHONE_LINE, PHONE_AGAIN_LINE, readback_line("Priya Shah", day, at), booked_line(day, at)]
+    [b] = _mine(cal, day)
+    assert b.phone is None
+
+
+@pytest.mark.settings(**B4, max_recording_seconds=12)   # six turns of audio
+def test_a_no_to_the_number_asks_again(client, cal, stt, vad, llm, needs_phone):
+    from clinic_voice.prompts import PHONE_AGAIN_LINE, PHONE_LINE, phone_back_line
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at), _reply_s("Ok."), _reply_s("Ok."),
+                                        _reply_s("Ok."), _reply_s("Ok."), _reply_s("Great.", readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 6
+    stt.kwargs = {"final_on_finalize": ["Priya Shah.", "0412 345 679.", "No, that's wrong.", "0412 345 678.",
+                                        "Yes.", "Yes."]}
+    replies = _turns(client, 6)
+    assert [replies[n]["text"] for n in range(1, 7)] == [
+        PHONE_LINE, phone_back_line("0412345679"), PHONE_AGAIN_LINE, phone_back_line("0412345678"),
+        readback_line("Priya Shah", day, at), booked_line(day, at)]
+    assert _mine(cal, day)[0].phone == "0412345678"
+
+
+@pytest.mark.settings(**B4)
+def test_nothing_else_is_taken_from_an_answer_to_the_phone_question(client, cal, stt, vad, llm, needs_phone):
+    from datetime import time as T
+    from clinic_voice.prompts import PHONE_AGAIN_LINE, PHONE_LINE, phone_back_line
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at),
+                                        _reply_s("Two it is.", at=T(14, 0)), _reply_s("Ok."), _reply_s("Ok.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Priya Shah.", "Actually, 2 pm.", "0412 345 678.", "Yes."]}
+    replies = _turns(client, 4)
+    assert [replies[n]["text"] for n in range(1, 5)] == [
+        PHONE_LINE, PHONE_AGAIN_LINE, phone_back_line("0412345678"),
+        readback_line("Priya Shah", day, at)]   # the time is unchanged; a no at the read-back can change it
+
+
+@pytest.mark.settings(**B4)
+def test_the_clinic_never_asks_for_a_phone(client, cal, stt, vad, llm):
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at)]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["Priya Shah."]}
+    assert _turns(client, 1)[1]["text"] == readback_line("Priya Shah", day, at)

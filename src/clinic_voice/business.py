@@ -133,6 +133,10 @@ class Calendar(BaseModel):
 MAX_NAME_CHARS = 40   # a name said aloud: longer is a sentence, not a name
 MAX_RULES = 10
 MAX_SERVICES = 6      # D-046: each one is a line in the prompt (step 2)
+# D-046 step 3: the caller fields code knows how to collect and check.
+# A field here needs its own code; a typed field nobody checks would be
+# booked on the model's word.
+FIELDS = ("name", "phone")
 
 
 class Service(BaseModel):
@@ -173,6 +177,8 @@ class Business(BaseModel):
     # D-046 step 2: true, the call asks which service before the day;
     # false, the first is booked unless the caller names another.
     ask_service: bool = False
+    # D-046 step 3: what the caller must give. "name" always.
+    required: list[str] = Field(default_factory=lambda: ["name"])
 
     @field_validator("kind", "called", "team")
     @classmethod
@@ -192,6 +198,22 @@ class Business(BaseModel):
             if "\n" in rule:
                 raise ValueError("each rule must be one line")
         return v
+
+    @field_validator("required")
+    @classmethod
+    def _known_fields(cls, v: list[str]) -> list[str]:
+        for f in v:
+            if f not in FIELDS:
+                raise ValueError(f"{f!r} is not a field code can collect (only {', '.join(FIELDS)})")
+        if len(set(v)) != len(v):
+            raise ValueError("a field is listed twice")
+        if "name" not in v:
+            raise ValueError('"name" must be required: nothing is booked without one')
+        return v
+
+    @property
+    def needs_phone(self) -> bool:
+        return "phone" in self.required
 
     @model_validator(mode="after")
     def _services_fit(self) -> "Business":

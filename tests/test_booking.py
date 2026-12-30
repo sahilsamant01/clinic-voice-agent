@@ -36,7 +36,8 @@ def test_summary_has_no_words():
     assert "Jordan" not in str(summary)
     assert summary == {"name": True, "date": True, "time": False, "service": None, "check": None,
                        "facts": {"ok": 1, "missing": 1, "invalid": 0}, "booked": False,
-                       "callback": False, "spelled": None, "first_spelled": None, "confirming": False}
+                       "callback": False, "spelled": None, "first_spelled": None, "confirming": False,
+                       "phone": None}   # D-046 step 3: a code, never the digits
 
 
 def test_system_prompt_lists_days_to_copy_and_asks_for_json():

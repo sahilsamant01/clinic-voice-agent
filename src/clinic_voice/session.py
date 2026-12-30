@@ -65,10 +65,11 @@ from clinic_voice.booking import (BookingState, callback_reason, clinic_now, day
                                   time_asked, time_from_words,
                                   offered_days, sayable_name)
 from clinic_voice.facts import Facts, plain_messages, read_reply
+from clinic_voice.phone import phone_from_words
 from clinic_voice.notes import clinic_note
 from clinic_voice.prompts import (
     ASK_AGAIN, BUSY_GOODBYE, CALLBACK_NAME_LINE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, MISSED_AGAIN_LINE,
-    MISSED_LINE, ONE_PER_CALL, PASSED_ON_LINE,
+    MISSED_LINE, ONE_PER_CALL, PASSED_ON_LINE, PHONE_AGAIN_LINE, PHONE_LINE, phone_back_line,
     RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, closed_day_line, letters_line, readback_line, spell_line, system_prompt,
 )
 from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
@@ -459,6 +460,7 @@ class CallSession:
                "name_conf": self.name_conf,  # D-030
                "spelled": b.spelling_codes()[0],  # D-036
                "first_spelled": b.spelling_codes()[1],  # D-042
+               "phone": b.phone_result,   # D-046 step 3: "given"/"missing"/None, never the digits
                "groq_times": self.groq_times,  # D-033: ms only
                "slow_retries": self.llm.slow_retries,  # D-035
                "stt_behind": self.stt_behind,          # D-039
@@ -935,6 +937,15 @@ class CallSession:
                 first = b.spell_word == 0   # D-042: the surname is done; now the first name
                 log.info("turn %d %sspelling asked (%d)", number, "first name " if first else "", b.spell_asked)
                 return spell_line(b.name, again=b.spell_asked > 1, first=first)
+            if business.BUSINESS.needs_phone and b.phone_result is None:
+                # D-046 step 3: code asks for the number, says it back, and
+                # gives up after two tries (the booking goes ahead without it).
+                if b.phone_candidate:
+                    log.info("turn %d phone said back", number)
+                    return phone_back_line(b.phone_candidate)
+                b.phone_asked += 1
+                log.info("turn %d phone asked (%d)", number, b.phone_asked)
+                return PHONE_AGAIN_LINE if b.phone_asked > 1 else PHONE_LINE
             b.pending, b.asked_again = now_details, False
             log.info("turn %d readback", number)
             return readback_line(*now_details)   # D-046 step 2: with the service
@@ -982,7 +993,7 @@ class CallSession:
         b.pending = None
         try:
             self.appointments.book(datetime.combine(day, at, tzinfo=TZ), name, clinic_now(),
-                                   business.BUSINESS.service(service))
+                                   business.BUSINESS.service(service), b.phone)
         except Refused as e:
             b.last_check = e.reason
             log.info("turn %d booking refused: %s", number, e.reason)
@@ -1013,7 +1024,19 @@ class CallSession:
                 self.closed_asked = asked
                 facts, date_by = replaced(facts, date=None), "none"
                 log.info("turn %d day_unbookable=%s", number, why)
-        if facts.date is None and self.closed_asked is None:
+        # D-046 step 3: this turn answers code's phone question. Its digits
+        # are not a day, a time or a name: nothing else is taken from it.
+        phone_turn = self.booking.phone_confirming() or self.booking.phone_answered()
+        if phone_turn:
+            facts = Facts(readback=facts.readback)
+            date_by = "none"
+            if self.booking.phone_confirming():
+                result = self.booking.take_phone_confirmation(caller_text)
+            else:
+                result = self.booking.take_phone(phone_from_words(caller_text))
+            heard = phone_from_words(caller_text) or ""
+            log.info("turn %d phone=%s digits=%d", number, result, len(heard))   # a count, never the digits
+        if facts.date is None and self.closed_asked is None and not phone_turn:
             # D-023: the model left the day blank; take it from the caller's
             # own words when they are clear. Never overrides the model.
             now = clinic_now()
@@ -1024,7 +1047,7 @@ class CallSession:
                 facts, date_by = replaced(facts, date=day), "code"
                 self.code_dates += 1
         time_by = "model" if facts.time else "none"
-        if facts.time is None:
+        if facts.time is None and not phone_turn:
             # D-034: as for days, the caller's own clear time; never over the model's.
             # time_asked reads the state before this turn: what the agent just asked.
             if at := time_from_words(caller_text, time_asked(self.booking)):

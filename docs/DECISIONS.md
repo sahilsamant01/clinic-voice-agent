@@ -2908,3 +2908,68 @@ changed service read back again; a long one past closing not read back).
 free times ignoring the service) now has a test and is caught (19/19).
 One free Groq request with the new format: accepted, and "I'd like a long
 consultation" gave service "long consultation". No paid calls yet.
+
+## D-046 Services, step 3: required caller fields, starting with a phone number (2026-12-30)
+
+**Problem.** The build plan says the fields a business needs from a
+caller must be configurable. A booking took only a name. A salon needs a
+phone number for reminders and late arrivals. Spoken numbers are easy to
+get wrong: Deepgram can mishear a digit, and models drop or reorder them.
+
+**Decision.**
+1. A file setting, `required`, lists the fields to collect. Only fields
+   code knows how to collect are allowed (`name`, `phone`); `name` must
+   be there; an unknown or repeated field stops the server. Left out, it
+   is `["name"]`: the clinic keeps that, the salon has `["name", "phone"]`.
+2. When the phone is required, code asks in its own words after the
+   name's spelling is done and the time is free, before the read-back:
+   "And what's the best phone number to reach you on?"
+3. Code takes the digits from the caller's words, never the model's
+   (new module phone.py): digits with spaces or dashes, number words
+   ("oh" is zero), "double" and "triple" (a word between cancels them),
+   and +61 as a leading 0. Only 10 digits starting 02, 03, 04, 07 or 08
+   count. On that turn nothing else is taken, from the model or the
+   caller's words: digits are not a day, a time or a name.
+4. Code says it back in groups: mobiles 4-3-3 ("I have 0 4 1 2, 3 4 5,
+   6 7 8. Is that right?"), others 2-4-4. Only a clear yes keeps it. A
+   no, or no number, gets one more ask: "Sorry, could you say the number
+   again, one digit at a time?"
+5. After two asks without a confirmed number, the booking goes ahead
+   without one (phone empty, logged phone=missing).
+6. The read-back doesn't repeat the number: the caller just confirmed it.
+7. The bookings table gets a `phone` column; old rows stay empty.
+8. Privacy: the digits are stored only in the git-ignored data/ file.
+   Logs say given, confirm, again or missing, and a digit count; the
+   eval-state file says the same code, never the digits.
+
+**Behaviour.** Clinic: none changes. Salon: after the name is spelled,
+one question for the number and its say-back.
+
+**Rejected.** A `phone` field the model fills: models drop and reorder
+digits; the caller's words are better (as D-036 does for letters).
+Refusing to book without a number: the caller loses the booking over a
+bad line, and the team can't call back without a number anyway.
+Repeating the number in the read-back: longer, for a number confirmed
+seconds before. Free-form fields typed into the file ("date of birth"):
+each needs its own code to collect and check; a typed field nobody
+checks would be booked on the model's word.
+
+**Not in this change.** A number given before code asks is not taken.
+Caller ID from Twilio suggesting the number. A paid Deepgram check of how
+smart_format writes spoken numbers (about 1 cent): step 4, ask first.
+
+**Checked (2026-12-30).** The clinic's 38 texts (prompt, reply format,
+lines, 12 notes) are the same as before, word for word. Of the 854 old
+tests, one line was edited: the log summary test now lists the `phone`
+code. 43 new tests: 38 in tests/test_phone.py (13 ways of saying a
+number, 8 that aren't one, double and its limit, the 4-3-3 and 2-4-4
+groups, the two files, bad `required` lists, yes / no / two misses, the
+log summary without digits, the phone stored, old files given the
+column) and 5 calls end to end (asked, said back, booked with the number,
+logs and eval state without digits; two misses then booked without one;
+a no then the right number; an answer to the phone question changes
+nothing else; the clinic never asks). 897 tests pass. A breakage check of
+21 faults: 19 caught. The two misses: the "+61" replace was dead code
+("61" with 11 digits already becomes 0), so it was removed; and nothing
+showed the phone turn blocking code's own time reading, so a test was
+added. Then 21/21. No paid calls.

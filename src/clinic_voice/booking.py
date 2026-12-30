@@ -254,6 +254,11 @@ class BookingState:
     spell_first: bool = True        # D-042: setting spell_first_names
     names_heard: set = field(default_factory=set)  # D-042: every version before a spelling changed it (casefolded)
     facts: dict = field(default_factory=lambda: {"ok": 0, "missing": 0, "invalid": 0})
+    # D-046 step 3: the phone number, taken by code from the caller's words
+    phone: str | None = None          # confirmed digits; never logged
+    phone_asked: int = 0              # times code asked for it
+    phone_candidate: str | None = None   # digits said back, waiting for a yes
+    phone_result: str | None = None   # None (not yet), "given" or "missing" (gave up)
 
     def merge(self, f: Facts) -> None:
         """Latest wins; a field the line left out (null) keeps what we have."""
@@ -333,6 +338,36 @@ class BookingState:
             return self.surname_spelled, self.spelled
         return self.spelled, None
 
+    def phone_answered(self) -> bool:
+        """D-046 step 3: code asked for the number and is waiting for it."""
+        return self.phone_asked > 0 and self.phone_result is None and self.phone_candidate is None
+
+    def phone_confirming(self) -> bool:
+        """D-046 step 3: the number was said back; waiting for yes or no."""
+        return self.phone_candidate is not None
+
+    def take_phone(self, number: str | None) -> str:
+        """The caller's answer to the ask: "confirm" (a real number, said
+        back next), "again" (ask once more) or "missing" (asked twice)."""
+        if number:
+            self.phone_candidate = number
+            return "confirm"
+        return self._phone_try_again()
+
+    def take_phone_confirmation(self, caller_text: str) -> str:
+        """Only a clear yes keeps the number: "given"; else "again" or "missing"."""
+        number, self.phone_candidate = self.phone_candidate, None
+        if is_yes(caller_text) and not is_no(caller_text):
+            self.phone, self.phone_result = number, "given"
+            return "given"
+        return self._phone_try_again()
+
+    def _phone_try_again(self) -> str:
+        if self.phone_asked >= 2:
+            self.phone_result = "missing"   # D-046 step 3: book without it
+            return "missing"
+        return "again"
+
     def count(self, status: str) -> None:
         self.facts[status] += 1
 
@@ -371,7 +406,8 @@ class BookingState:
                 "check": self.last_check, "facts": dict(self.facts),
                 "booked": self.booked is not None, "callback": self.callback,
                 "spelled": self.spelling_codes()[0], "first_spelled": self.spelling_codes()[1],
-                "confirming": self.candidate is not None}
+                "confirming": self.candidate is not None,
+                "phone": self.phone_result}   # a code, never the digits
 
 
 def name_confidence(name: str | None, heard: list[tuple[str, float]]) -> float | None:

@@ -14,6 +14,9 @@ rules = ["Never give advice about skin or scalp conditions."]
 # ask_service = true: the call asks which service before the day, as its
 # length decides which times are free (D-046 step 2).
 ask_service = true
+# D-046 step 3: what callers must give. Code knows "name" and "phone";
+# the phone is asked after the name is spelled, and said back.
+required = ["name", "phone"]
 [[services]]
 name = "haircut"
 minutes = 60

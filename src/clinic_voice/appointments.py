@@ -56,6 +56,7 @@ class Booking:
     name: str
     service: str = DEFAULT_SERVICE.name   # D-046
     end: datetime | None = None           # D-046: start + the service's length
+    phone: str | None = None              # D-046 step 3: confirmed digits, or None
 
 
 CALLBACK_REASONS = ("cancel", "move", "other")
@@ -141,7 +142,8 @@ class Appointments:
             " name TEXT NOT NULL,"
             " created_utc TEXT NOT NULL,"
             " service TEXT,"
-            " end_utc TEXT)"
+            " end_utc TEXT,"
+            " phone TEXT)"
         )
         self._add_service_columns()
         # D-043: call-back requests, next to the bookings (same git-ignored file, D-020).
@@ -163,7 +165,7 @@ class Appointments:
         long: what they were when booked. No row is lost or moved."""
         cols = {row[1] for row in self._db.execute("PRAGMA table_info(bookings)")}
         with self._db:
-            for col in ("service", "end_utc"):
+            for col in ("service", "end_utc", "phone"):   # D-046 step 3: phone, empty in old rows
                 if col not in cols:
                     self._db.execute(f"ALTER TABLE bookings ADD COLUMN {col} TEXT")
             old = self._db.execute("SELECT id, start_utc FROM bookings WHERE end_utc IS NULL").fetchall()
@@ -201,7 +203,8 @@ class Appointments:
         """Starts on `day` where the whole service fits (D-046)."""
         return [s for s in slots_on(day) if self.check(s, now, service) is None]
 
-    def book(self, start: datetime, name: str, now: datetime, service: Service | None = None) -> Booking:
+    def book(self, start: datetime, name: str, now: datetime, service: Service | None = None,
+             phone: str | None = None) -> Booking:
         """Write a booking, or raise Refused. Checks everything again here:
         whatever the caller or the model said, nothing unchecked is written."""
         service = service or DEFAULT_SERVICE
@@ -210,16 +213,16 @@ class Appointments:
             raise Refused("bad_name")
         if reason := self.check(start, now, service):
             raise Refused(reason)
-        return self._insert(start, name, service)
+        return self._insert(start, name, service, phone)
 
     def bookings_on(self, day: date) -> list[Booking]:
         lo = datetime.combine(day, time(0), tzinfo=TZ)
         rows = self._db.execute(
-            "SELECT id, start_utc, name, service, end_utc FROM bookings"
+            "SELECT id, start_utc, name, service, end_utc, phone FROM bookings"
             " WHERE start_utc >= ? AND start_utc < ? ORDER BY start_utc",
             (_key(lo), _key(lo + timedelta(days=1))),
         ).fetchall()
-        return [Booking(i, _from_key(s), n, sv, _from_key(e)) for i, s, n, sv, e in rows]
+        return [Booking(i, _from_key(s), n, sv, _from_key(e), ph) for i, s, n, sv, e, ph in rows]
 
     def add_callback(self, reason: str, name: str | None, day: date | None, at: time | None,
                      spelled: str | None, now: datetime) -> Callback:
@@ -255,19 +258,21 @@ class Appointments:
             "SELECT 1 FROM bookings WHERE start_utc < ? AND end_utc > ?", (_key(end), _key(start))
         ).fetchone() is not None
 
-    def _insert(self, start: datetime, name: str, service: Service | None = None) -> Booking:
+    def _insert(self, start: datetime, name: str, service: Service | None = None,
+                phone: str | None = None) -> Booking:
         service = service or DEFAULT_SERVICE
         created = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         end = _local(start) + service.length
         try:
             with self._db:  # one transaction
                 cur = self._db.execute(
-                    "INSERT INTO bookings (start_utc, name, created_utc, service, end_utc) VALUES (?, ?, ?, ?, ?)",
-                    (_key(start), name, created, service.name, _key(end)),
+                    "INSERT INTO bookings (start_utc, name, created_utc, service, end_utc, phone)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (_key(start), name, created, service.name, _key(end), phone),
                 )
         except sqlite3.IntegrityError:
             raise Refused("taken") from None  # the UNIQUE start time caught it
-        return Booking(cur.lastrowid, _local(start), name, service.name, end)
+        return Booking(cur.lastrowid, _local(start), name, service.name, end, phone)
 
 
 # Made-up names only: demo data, never real people.
