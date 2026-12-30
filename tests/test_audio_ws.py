@@ -1371,9 +1371,10 @@ def test_guard_replies_anyway_if_the_page_never_reports_the_stop(client, stt, va
 
 def _a_weekday_soon():
     from datetime import timedelta
+    from clinic_voice.appointments import is_open
     from clinic_voice.booking import clinic_now
     d = clinic_now().date() + timedelta(days=2)
-    while d.weekday() > 4:
+    while not is_open(d):   # D-045: a holiday too (on 30 Dec this was New Year's Day)
         d += timedelta(days=1)
     return d
 
@@ -3011,7 +3012,10 @@ def test_scripted_first_name_lines_match_the_code():
         # "double E" reaches code as Deepgram writes it (D-038): two letters
         spelled = [letters_from_words(re.sub(r"double (\w)", r"\1 \1", t["say"])) for t in c["turns"]]
         assert name.split()[0].lower() in spelled and name.split()[-1].lower() in spelled, c["name"]
-        assert all(t["only_if_agent_said"] == cue for t in c["turns"] if "only_if_agent_said" in t)
+        # D-045: or a re-spell line, cued by code's "spell it again" line
+        again = spell_line(name, again=True) + spell_line(name, again=True, first=True)
+        assert all(t["only_if_agent_said"] == cue or t["only_if_agent_said"] in again
+                   for t in c["turns"] if "only_if_agent_said" in t)
         checked += 1
     assert checked == 3
 
@@ -3211,3 +3215,34 @@ def test_call_back_line_wording():
     # D-043: the exact words, so the team's reason to ask and the promise can't be lost in an edit.
     assert CALLBACK_NAME_LINE == "So the team can find your booking, could I have your name?"
     assert PASSED_ON_LINE == "Thanks, I've passed that on. The clinic team will call you back."
+
+
+# --- D-045: a spelling with letters missing is asked again ---
+
+@pytest.mark.settings(llm_json_reply=True, speculative_start=False, max_recording_seconds=10,   # five turns
+                      eval_state_path="EVAL_TMP")
+def test_jordan_spelled_as_jdan_is_asked_again_and_booked_as_jordan(client, cal, stt, vad, llm, tmp_path, caplog):
+    # change-mind, 2026-12-29: "J, O, R, D, A, N" came back as "J. D. A. N." and "Jdan Lee" was booked.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    before = _bookings(cal, day)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Jordan Lee", day, at),
+                                        _reply("Thanks.", "L E E"),
+                                        _reply("Thanks.", "J D A N"),
+                                        _reply("Thanks.", "Jordan Lee"),
+                                        _reply("Great.", readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 5
+    stt.kwargs = {"final_on_finalize": ["Jordan Lee, that day at that time.", "L. E e.", "J. D. A. N.",
+                                        "J. O. R. D. A. N.", "Yes please."]}
+    done = _turns(client, 5)
+    assert done[2]["text"] == "And could you spell your first name?"
+    assert done[3]["text"] == spell_line("Jordan Lee", again=True, first=True) and done[3]["by"] == "code"
+    assert "I have J, D, A, N" not in " ".join(d["text"] for d in done.values())   # never offered
+    assert done[4]["text"] == readback_line("Jordan Lee", day, at)
+    assert done[5]["text"] == booked_line(day, at)
+    assert _bookings(cal, day) == sorted(before + [(at, "Jordan Lee")])
+    assert "turn 3 first_spelled=missing letters=4" in caplog.text
+    assert "turn 4 first_spelled=yes letters=6" in caplog.text
+    assert "Jordan" not in caplog.text and "J. D. A. N" not in caplog.text   # no words in logs
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["first_spelled"] == "yes" and row["booked_slot"]["name"] == "Jordan Lee"

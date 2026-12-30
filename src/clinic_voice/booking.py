@@ -203,6 +203,20 @@ def letters_from_words(text: str) -> str | None:
     return "".join(runs[0]).lower()
 
 
+MIN_DROPPED = 2  # D-045: one letter fewer is often a real correction (Phillip -> Philip)
+
+
+def letters_dropped(heard: str, letters: str) -> bool:
+    """D-045: the spelled letters are the heard word with MIN_DROPPED or more
+    letters missing, in the same order, nothing added or changed ("Jordan"
+    spelled back as "jdan"): how speech-to-text drops letters, not how
+    people correct a name. Only letters count (O'Brien = obrien)."""
+    h = [c for c in heard.casefold() if c.isalpha()]
+    rest = iter(h)
+    in_order = all(c in rest for c in letters.casefold())   # each letter found after the last
+    return in_order and len(h) - len(letters) >= MIN_DROPPED
+
+
 def spelled_name(name: str, letters: str, word: int = -1) -> str:
     """D-036: the name with its last word (D-042: or the first, word=0) as
     the caller spelled it. The same letters keep the heard word (and its
@@ -270,8 +284,12 @@ class BookingState:
     def take_spelling(self, letters: str | None) -> str:
         """D-036: apply the caller's letters. Returns "yes" (same as heard),
         "confirm" (D-038: a change, said back first), "again" (ask once
-        more) or "unclear" (asked twice: keep the heard name)."""
+        more), "missing" (D-045: letters dropped, ask once more) or
+        "unclear" (asked twice: keep the heard name)."""
         if letters and self.name:
+            heard = self.name.split()[self.spell_word]
+            if self.spell_asked < 2 and letters_dropped(heard, letters):
+                return "missing"   # D-045: the second try goes to the read-back as usual
             spelled = spelled_name(self.name, letters, self.spell_word)
             if spelled == self.name:
                 return self._done("yes")

@@ -264,11 +264,18 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    FOLLOW-UPS found by the run (none caused by step 4):
    - the model asks the name when the note says ask the day (off-topic
      call, open day, caller said "today");
-   - D-042 spelling can damage a well-heard name ("Jordan" -> "Jdan");
-     the scripted caller always says yes to a letters read-back;
+   - (Done, D-045, below.) D-042 spelling could damage a well-heard name
+     ("Jordan" -> "Jdan"); the scripted caller always said yes;
    - call-back names: Deepgram drops a first letter ("Sam Guyen") and
      joins two words ("Priyashah").
-   Then D-045: service types and required caller fields (own plan).
+   D-045: a spelling with 2+ letters of the heard word missing (in
+   order, nothing else changed) is asked again once; the second try goes
+   to the read-back. The scripted caller now says no to wrong letters
+   and re-spells (calls.json "letters"/"else_say"; audio made). A test
+   helper that broke on holidays fixed. 794 tests. Not yet live: the
+   next scripted run shows the honest caller (or run_eval.py change-mind,
+   ~1.5 cents, ask first).
+   Then D-046: service types and required caller fields (own plan).
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

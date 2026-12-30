@@ -10,9 +10,13 @@
       {"say": "Ten is fine."},
       {"say": "My name is Alex Taylor."},
       {"say": "T, A, Y, L, O, R."},
-      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "taylor", "else_say": "No, that's not right."},
+      {"say": "T, A, Y, L, O, R.", "only_if_agent_said": "spell your surname one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "taylor", "else_say": "No, that's not right."},
       {"say": "A, L, E, X."},
-      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "alex", "else_say": "No, that's not right."},
+      {"say": "A, L, E, X.", "only_if_agent_said": "spell your first name one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "alex", "else_say": "No, that's not right."},
       {"say": "Yes, please."}
     ]},
     {"name": "change-mind", "voice": "Daniel", "expect": {"name": "Jordan Lee", "day": "Tuesday", "time": "14:30", "booked": true}, "turns": [
@@ -21,9 +25,13 @@
       {"say": "In the afternoon, maybe two thirty."},
       {"say": "It's Jordan Lee."},
       {"say": "L, double E."},
-      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "lee", "else_say": "No, that's not right."},
+      {"say": "L, double E.", "only_if_agent_said": "spell your surname one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "lee", "else_say": "No, that's not right."},
       {"say": "J, O, R, D, A, N."},
-      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "jordan", "else_say": "No, that's not right."},
+      {"say": "J, O, R, D, A, N.", "only_if_agent_said": "spell your first name one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "jordan", "else_say": "No, that's not right."},
       {"say": "Yes, please."}
     ]},
     {"name": "cancel", "voice": "Moira", "expect": {"name": "Sam Nguyen", "day": "Friday", "time": "09:00", "booked": false, "said": "call you back", "reason": "cancel"}, "turns": [
@@ -32,7 +40,10 @@
       {"say": "Sam Nguyen."},
       {"say": "N, G, U, Y, E, N.", "only_if_agent_said": "spell your surname"},
       {"say": "S, A, M, N, G, U, Y, E, N.", "only_if_agent_said": "spell your name"},
-      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": ["nguyen", "samnguyen"], "else_say": "No, that's not right."},
+      {"say": "N, G, U, Y, E, N.", "only_if_agent_said": "spell your surname one letter"},
+      {"say": "S, A, M, N, G, U, Y, E, N.", "only_if_agent_said": "spell your name one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": ["nguyen", "samnguyen"], "else_say": "No, that's not right."},
       {"say": "No, that's everything, thanks."},
       {"say": "Bye."}
     ]},
@@ -44,7 +55,10 @@
       {"say": "Priya Shah. Thanks."},
       {"say": "S, H, A, H.", "only_if_agent_said": "spell your surname"},
       {"say": "P, R, I, Y, A, S, H, A, H.", "only_if_agent_said": "spell your name"},
-      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"}
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": ["shah", "priyashah"], "else_say": "No, that's not right."},
+      {"say": "S, H, A, H.", "only_if_agent_said": "spell your surname one letter"},
+      {"say": "P, R, I, Y, A, S, H, A, H.", "only_if_agent_said": "spell your name one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": ["shah", "priyashah"], "else_say": "No, that's not right."}
     ]},
     {"name": "off-topic", "voice": "Kathy", "expect": {"name": null, "day": "Wednesday", "booked": false}, "turns": [
       {"say": "What's the weather like today?"},
@@ -59,6 +73,9 @@
       {"say": "Nine."},
       {"say": "Chris."},
       {"say": "C, H, R, I, S."},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "chris", "else_say": "No, that's not right."},
+      {"say": "C, H, R, I, S.", "only_if_agent_said": "spell your name one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "chris", "else_say": "No, that's not right."},
       {"say": "Yes."}
     ]},
     {"name": "fix-at-readback", "voice": "Tessa", "expect": {"name": "Lee Chen", "day": "Monday", "time": "14:30", "booked": true}, "turns": [
@@ -66,9 +83,13 @@
       {"say": "Two in the afternoon."},
       {"say": "Lee Chen."},
       {"say": "C, H, E, N."},
-      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "chen", "else_say": "No, that's not right."},
+      {"say": "C, H, E, N.", "only_if_agent_said": "spell your surname one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "chen", "else_say": "No, that's not right."},
       {"say": "L, double E."},
-      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "lee", "else_say": "No, that's not right."},
+      {"say": "L, double E.", "only_if_agent_said": "spell your first name one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "lee", "else_say": "No, that's not right."},
       {"say": "No, make it two thirty."},
       {"say": "Yes."}
     ]}

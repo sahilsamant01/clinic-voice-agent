@@ -2701,3 +2701,82 @@ Not caused by this step, found by the run (each its own follow-up):
   step fixed "Li Chen" to "Lee Chen" in another call.
 - Call-back names, both Deepgram: "N, G, U, Y, E, N" heard as "An... G U
   Y E N" ("Sam Guyen"); "Priya Shah" heard as one word ("Priyashah").
+
+---
+
+## D-045 A spelling with letters missing is asked again (2026-12-29)
+
+**Problem.** In the 2026-12-29 scripted run, Deepgram heard "Jordan"
+clearly (confidence 0.95), then the caller's "J, O, R, D, A, N" came
+back as "J. D. A. N.". Code took "Jdan" as a correction and said it back
+(D-038); the scripted caller says "Yes, that's right" to any letters, so
+"Jdan Lee" was booked. Two gaps: in code, "Jdan" is "Jordan" with two
+letters missing and nothing else changed: how speech-to-text drops
+letters, not how people correct their name. In the eval, the scripted
+caller can't say no, so a run always books whatever was said back.
+
+**Decision.**
+1. If the spelled letters are the heard word with 2 or more letters
+   missing, in the same order, nothing added or changed, code does not
+   offer them as the name: it asks for the spelling again with the
+   existing line ("Sorry, I didn't catch that. Could you spell ... one
+   letter at a time?"). Surname and first name (D-042) alike. Only
+   letters count (O'Brien and "obrien" are the same).
+2. The second try is not blocked: if it is missing letters again, it
+   goes to the read-back as today (D-038) and the caller decides. Code
+   never refuses a spelling for good: some real names are shorter than
+   what was heard.
+3. The scripted caller answers honestly. A cued "Yes, that's right."
+   line names the word (or words) it expects; the runner says yes only
+   if the letters said back spell it, otherwise "No, that's not right.".
+   Each spelled word is followed by a re-spell line, cued by code's
+   "spell ... one letter at a time", and a second honest answer. The
+   runner reports each letters read-back (right or wrong, what the
+   caller said) and a total.
+
+**Behaviour.** A spelling that matches the heard word, changes letters,
+or drops only one letter works exactly as before. Only a spelling
+missing 2 or more letters of the heard word costs one more "spell it
+again" turn.
+
+**Rejected.** Any missing letter asks again: one letter fewer is often a
+real correction (Phillip to Philip, Anne to Ann), and it would cost all
+those callers a turn. Using Deepgram's confidence in the heard word:
+"Jordan" was 0.95, but confidence is about the heard word, not the
+letters; a rule about the letters is simpler to test and explain.
+Keeping the heard word after a short spelling: it would silently ignore
+a caller who really is "Ann", not "Anne". Fixing only the eval: real
+callers can say "yes" without listening too; code shouldn't offer a
+dropout as a name.
+
+**Known limits.** "Sam Guyen" (heard "Gooyan", spelled "An... G U Y E
+N"): "Guyen" is not "Gooyan" with letters missing, so this rule doesn't
+cover it; it still goes to the read-back, where the honest caller now
+says no. "Priyashah" (two words heard as one) is not covered. A real
+name 2 or more letters shorter than what was heard ("Eli" heard as
+"Ellie") costs one extra turn. The runner's own wiring of the honest
+answer (run_eval.py) has no unit test; its pieces do (the answer
+choice, the letters parsing, the audio for both answers), and the next
+scripted run shows it working.
+
+**Checked (2026-12-29).** First, 7 old tests failed on a clean checkout
+too, unrelated to this change: a test helper picked "two days from
+today, skipping weekends", which on 30 December is New Year's Day, a
+closed day since D-041. The helper now skips any closed day (one line).
+Then the 772 old tests pass; one script check was widened (it required
+every cued line in a booking call to wait for "Is that right?"; the
+re-spell lines wait for code's spell-again line). 22 new tests: the rule
+on 12 word pairs (Jordan/jdan and Nguyen/nyen asked again; Phillip,
+Anne, Lee/li, Gooyan/guyen, out of order, a letter added, O'Brien,
+capitals not); a first name asked again then read back on the second
+try; a surname asked again; one letter fewer or one added still said
+back; the 2026-12-29 call replayed through the session ("J. D. A. N."
+asked again, "J. O. R. D. A. N." booked as Jordan Lee, "I have J, D, A,
+N" never said, no words in logs); and for the scripted caller: reading
+code's letters line, yes to right letters and no to wrong ones, the
+summary, every read-back answer expecting letters the caller spelled
+and every "Is that right?" answer able to say no, re-spell cues
+matching code's line, and audio for both answers. Caller audio made
+with macOS `say` (49 lines, free). A breakage check of 11 faults: 10
+caught; the miss (the no-answer's audio not made) now has a test and is
+caught. 794 tests pass. No paid calls.

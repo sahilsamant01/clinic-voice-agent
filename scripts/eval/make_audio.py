@@ -23,6 +23,11 @@ def audio_path(call: str, n: int, voice: str, text: str) -> pathlib.Path:
     return OUT / f"{call}-{n}-{digest}.wav"
 
 
+def lines_of(turn: dict) -> list[str]:
+    """What a script line may say: its "say", and (D-045) its "else_say"."""
+    return [turn["say"]] + ([turn["else_say"]] if "else_say" in turn else [])
+
+
 def main() -> None:
     if sys.platform != "darwin":
         sys.exit("needs macOS `say`")
@@ -30,13 +35,14 @@ def main() -> None:
     made = 0
     for call in json.loads(SCRIPT.read_text())["calls"]:
         for n, turn in enumerate(call["turns"], start=1):
-            path = audio_path(call["name"], n, call["voice"], turn["say"])
-            if path.exists():
-                continue
-            # A list of arguments, no shell: the text can't run anything.
-            subprocess.run(["say", "-v", call["voice"], "-o", str(path),
-                            "--data-format=LEI16@16000", turn["say"]], check=True)
-            made += 1
+            for text in lines_of(turn):   # D-045: a read-back answer has a yes and a no
+                path = audio_path(call["name"], n, call["voice"], text)
+                if path.exists():
+                    continue
+                # A list of arguments, no shell: the text can't run anything.
+                subprocess.run(["say", "-v", call["voice"], "-o", str(path),
+                                "--data-format=LEI16@16000", text], check=True)
+                made += 1
     print(f"{made} made, audio in {OUT}")
 
 

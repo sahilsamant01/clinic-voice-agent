@@ -35,11 +35,11 @@ import websockets
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/eval"))
 
-from make_audio import SCRIPT, audio_path  # noqa: E402
+from make_audio import SCRIPT, audio_path, lines_of  # noqa: E402
 from sim_page import SimPage  # noqa: E402
 from score import (  # noqa: E402
     bookable, callback_line, flagged, model_label, name_line, pause_after, rate_limit_warning, said_ok, score_booking, score_call, score_callback, summarise,
-    summarise_bookings, groq_report,
+    summarise_bookings, groq_report, letters_answer, said_letters, summarise_letters,
 )
 from clinic_voice.config import Settings  # noqa: E402
 
@@ -149,6 +149,7 @@ async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str, str]]:
         call = Call(ws)
         tasks = [asyncio.create_task(call.send_mic()), asyncio.create_task(call.receive())]
         results = []
+        reads = []  # D-045: (letters said back, right) for each read-back answered
         last = 0  # the greeting is turn 0
         spoken = 0
         for n, line in enumerate(spec["turns"], start=1):
@@ -167,11 +168,16 @@ async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str, str]]:
             else:
                 await call.finished(last)
                 await asyncio.sleep(gap_s)
-            call.mic.extend(frames_of(audio_path(spec["name"], n, spec["voice"], line["say"])))
+            say = line["say"]
+            if "letters" in line:
+                # D-045: yes only if the letters said back are right, as a real caller would
+                say, right = letters_answer(line, call.replies.get(last, ""))
+                reads.append((said_letters(call.replies.get(last, "")), right))
+            call.mic.extend(frames_of(audio_path(spec["name"], n, spec["voice"], say)))
             await call.until(lambda: call.latest_turn() > last, f"the server to hear line {n}")
             last = call.latest_turn()
             spoken += 1
-            results.append((line["say"], call.heard.get(last, ""), last))
+            results.append((say, call.heard.get(last, ""), last))
         await call.finished(last)
         await ws.send(json.dumps({"type": "stop"}))
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10)
@@ -179,7 +185,8 @@ async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str, str]]:
         if extra:
             print(f"      ! server counted {len(call.heard)} turns for {spoken} lines")
         # Each line with what the agent said back (heard may be cut short by a later reply).
-        return [(said, heard, call.replies.get(turn, ""), turn in call.by_code) for said, heard, turn in results]
+        return ([(said, heard, call.replies.get(turn, ""), turn in call.by_code) for said, heard, turn in results],
+                reads)
 
 
 def start_server(log_path: pathlib.Path) -> subprocess.Popen:
@@ -208,7 +215,7 @@ async def main() -> None:
     if len(sys.argv) > 1:
         script["calls"] = [c for c in script["calls"] if c["name"] in sys.argv[1:]]
     missing = [c["name"] for c in script["calls"] for n, t in enumerate(c["turns"], 1)
-               if not audio_path(c["name"], n, c["voice"], t["say"]).exists()]
+               for text in lines_of(t) if not audio_path(c["name"], n, c["voice"], text).exists()]
     if missing:
         sys.exit("caller audio missing: run scripts/eval/make_audio.py first")
     log_path = ROOT / "logs" / f"eval-{time.strftime('%Y%m%dT%H%M%S')}.jsonl"
@@ -224,6 +231,7 @@ async def main() -> None:
     slow_retries = 0    # D-035
     stt_behind = 0      # D-039
     stt_reconnects = 0  # D-039 step 2
+    all_reads = []      # D-045: letters read-backs, every call
     promises = 0
     # The run's own calendar, as the server seeded it: demo bookings move
     # with the date, so a scripted slot may already be held (D-026).
@@ -235,8 +243,9 @@ async def main() -> None:
             expect = spec.get("expect", {})
             excluded = bookable(expect, today, is_free)   # checked before the call books anything
             replies, booked_at = [], None
-            for n, (said, heard, reply, by_code) in enumerate(
-                    await run_call(spec, script["gap_ms"] / 1000), start=1):
+            lines, reads = await run_call(spec, script["gap_ms"] / 1000)
+            all_reads += reads
+            for n, (said, heard, reply, by_code) in enumerate(lines, start=1):
                 replies.append(reply)
                 if by_code and reply.startswith("You're booked") and booked_at is None:
                     booked_at = n
@@ -260,6 +269,9 @@ async def main() -> None:
                   f"{'OK' if all(score.values()) else 'WRONG: ' + ', '.join(k for k, v in score.items() if not v)}")
             if state and state.get("name"):
                 print(f"   name: {name_line(expect, state)}")   # D-030
+            for got, right in reads:   # D-045
+                print(f"   letters said back: {got!r} ({'right' if right else 'WRONG'}), caller said "
+                      f"{'yes' if right else 'no'}")
             row = {"said": said_ok(expect, replies), "turns": booked_at,
                    "callback": score_callback(expect, state)}   # D-043
             if row["callback"]:
@@ -286,6 +298,7 @@ async def main() -> None:
     print(f"\nbooking details (D-021, shadow mode): {summarise(scores)}")
     print(f"model replies saying booked/confirmed (only code may, D-025): {promises}")
     print(f"bookings (D-026): {summarise_bookings(booking_rows)}")
+    print(f"letters read-backs (D-045): {summarise_letters(all_reads)}")
     print(f"model: {model}")
     print(f"\nlatency log: {log_path.relative_to(ROOT)}")
     print(report(load(log_path)))

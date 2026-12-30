@@ -304,3 +304,70 @@ def test_a_wrong_callback_reason_is_marked():
     score = score_callback(CANCEL, state)
     assert score == {"saved": True, "reason_right": False, "name_right": True}
     assert "reason move (WRONG), name 'Sam Nguyen' (right)" in callback_line(CANCEL, state, score)
+
+
+# --- D-045: the scripted caller answers a letters read-back honestly ---
+
+import json  # noqa: E402
+import re  # noqa: E402
+
+from clinic_voice.prompts import letters_line, spell_line  # noqa: E402
+from score import letters_answer, said_letters, summarise_letters  # noqa: E402
+
+SCRIPT_FILE = pathlib.Path(__file__).resolve().parents[1] / "scripts/eval/calls.json"
+YES_LINE = {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "jordan",
+            "else_say": "No, that's not right."}
+
+
+def test_said_letters_reads_code_s_line():
+    assert said_letters(letters_line("Jdan")) == "jdan"
+    assert said_letters("Thanks, I have J. Is that right?") == "j"
+    assert said_letters("What is your name?") is None
+
+
+def test_the_caller_says_no_to_wrong_letters_and_yes_to_right_ones():
+    assert letters_answer(YES_LINE, letters_line("Jdan")) == ("No, that's not right.", False)
+    assert letters_answer(YES_LINE, letters_line("Jordan")) == ("Yes, that's right.", True)
+    either = dict(YES_LINE, letters=["shah", "priyashah"])
+    assert letters_answer(either, letters_line("Priyashah"))[1] and letters_answer(either, letters_line("Shah"))[1]
+    assert not letters_answer(either, letters_line("Sha"))[1]
+
+
+def test_summarise_letters():
+    assert summarise_letters([("jdan", False), ("lee", True)]) == "2 said back, right 1, caller said no 1"
+    assert summarise_letters([]) == "0 said back, right 0, caller said no 0"
+
+
+def _spelled(say):
+    """'L, double E.' -> 'lee'"""
+    return re.sub(r"double (\w)", r"\1\1", say.lower()).replace(",", "").replace(".", "").replace(" ", "")
+
+
+def test_every_scripted_read_back_answer_expects_the_letters_the_caller_spelled():
+    for call in json.loads(SCRIPT_FILE.read_text())["calls"]:
+        spelled = set()
+        for t in call["turns"]:
+            if re.fullmatch(r"(?:[A-Z]|double [A-Z])(?:, (?:[A-Z]|double [A-Z]))*\.", t["say"]):
+                spelled.add(_spelled(t["say"]))
+            if "letters" in t:
+                want = t["letters"] if isinstance(t["letters"], list) else [t["letters"]]
+                assert t["else_say"] == "No, that's not right." and t["only_if_agent_said"] == "Is that right?"
+                assert set(want) <= spelled, (call["name"], want, spelled)
+            if t.get("only_if_agent_said") == "Is that right?":
+                assert "letters" in t, (call["name"], "a read-back answer that can't say no")
+
+
+def test_re_spell_cues_match_code_s_spell_again_line():
+    lines = [spell_line("Sam Nguyen", again=True), spell_line("Chris", again=True),
+             spell_line("Jordan Lee", again=True, first=True)]
+    for call in json.loads(SCRIPT_FILE.read_text())["calls"]:
+        for t in call["turns"]:
+            cue = t.get("only_if_agent_said", "")
+            if cue.endswith("one letter"):
+                assert any(cue in line for line in lines), cue
+
+
+def test_audio_is_made_for_both_answers_of_a_read_back():
+    from make_audio import lines_of
+    assert lines_of(YES_LINE) == ["Yes, that's right.", "No, that's not right."]
+    assert lines_of({"say": "Bye."}) == ["Bye."]

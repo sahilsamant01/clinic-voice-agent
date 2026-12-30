@@ -576,3 +576,49 @@ def _asked2(name):
 def test_callback_reason_from_words(text, want):
     from clinic_voice.booking import callback_reason
     assert callback_reason(text) == want
+
+
+# --- D-045: a spelling with letters missing is asked again ---
+
+from clinic_voice.booking import letters_dropped  # noqa: E402
+
+
+@pytest.mark.parametrize("heard, letters, dropped", [
+    ("Jordan", "jdan", True),       # the 2026-12-29 run: O and R lost
+    ("Nguyen", "nyen", True),
+    ("Ellie", "eli", True),         # a real Eli pays one extra turn (known limit)
+    ("Jordan", "jordan", False),    # the same word
+    ("Phillip", "philip", False),   # one letter fewer: often a real correction
+    ("Anne", "ann", False),
+    ("Lee", "li", False),           # a change, not a drop
+    ("Gooyan", "guyen", False),     # letters changed too
+    ("Jordan", "jdna", False),      # not in the heard order
+    ("Jordan", "jordanx", False),   # a letter added
+    ("O'Brien", "obrien", False),   # only letters count
+    ("Jordan", "JDAN", True),       # capitals don't matter
+])
+def test_letters_dropped(heard, letters, dropped):
+    assert letters_dropped(heard, letters) is dropped
+
+
+def test_a_first_name_with_letters_missing_is_asked_again_then_read_back():
+    s = BookingState()
+    s.merge(Facts(name="Jordan Lee"))
+    s.spell_asked = 1
+    assert s.take_spelling("lee") == "yes" and s.spell_word == 0   # the surname, then the first name
+    s.spell_asked = 1
+    assert s.take_spelling("jdan") == "missing"
+    assert s.candidate is None and s.spelled is None and s.name == "Jordan Lee" and s.spelling_answered()
+    s.spell_asked = 2
+    assert s.take_spelling("jdan") == "confirm" and s.candidate == "Jdan Lee"   # second try: the caller decides
+
+
+def test_a_surname_with_letters_missing_is_asked_again():
+    s = _asked("Sam Nguyen")
+    assert s.take_spelling("nyen") == "missing" and s.candidate is None and s.spelled is None
+
+
+def test_one_letter_fewer_or_a_letter_added_is_still_said_back():
+    assert _asked("Sam Phillips").take_spelling("philips") == "confirm"
+    assert _asked("Jordan Lee").take_spelling("leee") == "confirm"
+    assert _asked("Jordan Lee").take_spelling("lee") == "yes"

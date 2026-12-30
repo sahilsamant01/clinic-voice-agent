@@ -229,3 +229,28 @@ def groq_report(rows: list[dict]) -> str:
                      f"{GROQ_PARTS[top]} grows most, +{growth[top]:.0f} ms over its median ("
                      + ", ".join(f"{k} +{g:.0f}" for k, g in growth.items()) + ")")
     return "\n".join(lines)
+
+
+# D-045: the scripted caller answers a letters read-back honestly.
+_LETTERS = re.compile(r"I have ((?:[A-Z], )*[A-Z])\. Is that right\?")
+
+
+def said_letters(reply: str) -> str | None:
+    """The letters code said back ("I have J, D, A, N. Is that right?"), lowercase."""
+    m = _LETTERS.search(reply)
+    return m[1].replace(", ", "").lower() if m else None
+
+
+def letters_answer(line: dict, reply: str) -> tuple[str, bool]:
+    """A cued read-back answer: its "say" (yes) if the letters said back spell
+    one of the expected words, else its "else_say" (no). Returns (line to
+    say, letters right)."""
+    want = line["letters"] if isinstance(line["letters"], list) else [line["letters"]]
+    right = said_letters(reply) in want
+    return (line["say"] if right else line["else_say"]), right
+
+
+def summarise_letters(reads: list[tuple[str, bool]]) -> str:
+    """reads: (letters said back, right) for each read-back the caller answered."""
+    right = sum(ok for _, ok in reads)
+    return f"{len(reads)} said back, right {right}, caller said no {len(reads) - right}"
