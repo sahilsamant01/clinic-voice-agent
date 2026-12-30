@@ -3,7 +3,9 @@
 Everything that must be true about a booking is enforced here, in code,
 never by the model (THREAT T-002: the model proposes, code decides).
 Bookings live in a local SQLite file; a UNIQUE start time means the file
-itself refuses a double booking.
+itself refuses a double booking. D-046: a booking lasts its service's
+length, and code refuses one that overlaps another; the UNIQUE start
+stays as a second guard.
 
 The hours, open days, slot length and holidays come from the business
 file (D-044); the rules that use them are here.
@@ -14,7 +16,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-from clinic_voice.business import BUSINESS
+from clinic_voice.business import BUSINESS, Service
 
 # D-044: the calendar's rules come from the business file
 # (businesses/clinic.toml), checked at startup. The names stay here so
@@ -27,6 +29,8 @@ SLOT = _CAL.slot
 WORKDAYS = _CAL.workdays
 MAX_AHEAD = _CAL.max_ahead
 MAX_NAME = 80                         # an engine limit, not the business's
+SERVICES = BUSINESS.services          # D-046: the first is booked when none is named
+DEFAULT_SERVICE = BUSINESS.default_service
 
 # D-041: public holidays with names; the list and its sources are in the
 # business file. HOLIDAYS_UNTIL: the list is complete up to here.
@@ -50,6 +54,8 @@ class Booking:
     id: int
     start: datetime   # clinic local time
     name: str
+    service: str = DEFAULT_SERVICE.name   # D-046
+    end: datetime | None = None           # D-046: start + the service's length
 
 
 CALLBACK_REASONS = ("cancel", "move", "other")
@@ -77,6 +83,11 @@ def _local(moment: datetime) -> datetime:
 def _key(moment: datetime) -> str:
     """Storage key: the instant in UTC, so one moment has exactly one key."""
     return _local(moment).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+
+
+def _from_key(key: str) -> datetime:
+    """A storage key back to clinic local time."""
+    return datetime.fromisoformat(key).replace(tzinfo=timezone.utc).astimezone(TZ)
 
 
 def is_open(day: date) -> bool:
@@ -128,8 +139,11 @@ class Appointments:
             " id INTEGER PRIMARY KEY,"
             " start_utc TEXT NOT NULL UNIQUE,"
             " name TEXT NOT NULL,"
-            " created_utc TEXT NOT NULL)"
+            " created_utc TEXT NOT NULL,"
+            " service TEXT,"
+            " end_utc TEXT)"
         )
+        self._add_service_columns()
         # D-043: call-back requests, next to the bookings (same git-ignored file, D-020).
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS callbacks ("
@@ -143,17 +157,35 @@ class Appointments:
         )
         self._db.commit()
 
+    def _add_service_columns(self) -> None:
+        """D-046: a bookings file from before services gets the two new
+        columns, and its old rows become the first service, one slot
+        long: what they were when booked. No row is lost or moved."""
+        cols = {row[1] for row in self._db.execute("PRAGMA table_info(bookings)")}
+        with self._db:
+            for col in ("service", "end_utc"):
+                if col not in cols:
+                    self._db.execute(f"ALTER TABLE bookings ADD COLUMN {col} TEXT")
+            old = self._db.execute("SELECT id, start_utc FROM bookings WHERE end_utc IS NULL").fetchall()
+            for i, start in old:
+                self._db.execute("UPDATE bookings SET service = ?, end_utc = ? WHERE id = ?",
+                                 (DEFAULT_SERVICE.name, _key(_from_key(start) + SLOT), i))
+
     def close(self) -> None:
         self._db.close()
 
-    def check(self, start: datetime, now: datetime) -> str | None:
-        """None if `start` can be booked now, else the reason it can't."""
+    def check(self, start: datetime, now: datetime, service: Service | None = None) -> str | None:
+        """None if `start` can be booked now, else the reason it can't.
+        D-046: the whole service must fit before closing and overlap no
+        booking. Left out, the service is the first one."""
+        service = service or DEFAULT_SERVICE
         start, now = _local(start), _local(now)
+        end = start + service.length
         if start.weekday() not in WORKDAYS:
             return "closed"
         if start.date() in HOLIDAYS:
             return "holiday"   # D-041
-        if start.time() < OPEN or start + SLOT > datetime.combine(start.date(), CLOSE, tzinfo=TZ):
+        if start.time() < OPEN or end > datetime.combine(start.date(), CLOSE, tzinfo=TZ):
             return "outside_hours"
         if start not in slots_on(start.date()):
             return "off_boundary"
@@ -161,31 +193,33 @@ class Appointments:
             return "past"
         if start - now > MAX_AHEAD:
             return "too_far"
-        if self._taken(start):
+        if self._overlaps(start, end):
             return "taken"
         return None
 
-    def free_slots(self, day: date, now: datetime) -> list[datetime]:
-        return [s for s in slots_on(day) if self.check(s, now) is None]
+    def free_slots(self, day: date, now: datetime, service: Service | None = None) -> list[datetime]:
+        """Starts on `day` where the whole service fits (D-046)."""
+        return [s for s in slots_on(day) if self.check(s, now, service) is None]
 
-    def book(self, start: datetime, name: str, now: datetime) -> Booking:
+    def book(self, start: datetime, name: str, now: datetime, service: Service | None = None) -> Booking:
         """Write a booking, or raise Refused. Checks everything again here:
         whatever the caller or the model said, nothing unchecked is written."""
+        service = service or DEFAULT_SERVICE
         name = " ".join(name.split())
         if not name or len(name) > MAX_NAME:
             raise Refused("bad_name")
-        if reason := self.check(start, now):
+        if reason := self.check(start, now, service):
             raise Refused(reason)
-        return self._insert(start, name)
+        return self._insert(start, name, service)
 
     def bookings_on(self, day: date) -> list[Booking]:
         lo = datetime.combine(day, time(0), tzinfo=TZ)
         rows = self._db.execute(
-            "SELECT id, start_utc, name FROM bookings WHERE start_utc >= ? AND start_utc < ? ORDER BY start_utc",
+            "SELECT id, start_utc, name, service, end_utc FROM bookings"
+            " WHERE start_utc >= ? AND start_utc < ? ORDER BY start_utc",
             (_key(lo), _key(lo + timedelta(days=1))),
         ).fetchall()
-        return [Booking(i, datetime.fromisoformat(s).replace(tzinfo=timezone.utc).astimezone(TZ), n)
-                for i, s, n in rows]
+        return [Booking(i, _from_key(s), n, sv, _from_key(e)) for i, s, n, sv, e in rows]
 
     def add_callback(self, reason: str, name: str | None, day: date | None, at: time | None,
                      spelled: str | None, now: datetime) -> Callback:
@@ -213,20 +247,27 @@ class Appointments:
                          date.fromisoformat(d) if d else None, time.fromisoformat(t) if t else None, sp)
                 for i, c, r, n, d, t, sp in rows]
 
-    def _taken(self, start: datetime) -> bool:
-        return self._db.execute("SELECT 1 FROM bookings WHERE start_utc = ?", (_key(start),)).fetchone() is not None
+    def _overlaps(self, start: datetime, end: datetime) -> bool:
+        """D-046: any booking that starts before this one ends and ends
+        after it starts. Keys are UTC text in one format, so they compare
+        in time order."""
+        return self._db.execute(
+            "SELECT 1 FROM bookings WHERE start_utc < ? AND end_utc > ?", (_key(end), _key(start))
+        ).fetchone() is not None
 
-    def _insert(self, start: datetime, name: str) -> Booking:
+    def _insert(self, start: datetime, name: str, service: Service | None = None) -> Booking:
+        service = service or DEFAULT_SERVICE
         created = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        end = _local(start) + service.length
         try:
             with self._db:  # one transaction
                 cur = self._db.execute(
-                    "INSERT INTO bookings (start_utc, name, created_utc) VALUES (?, ?, ?)",
-                    (_key(start), name, created),
+                    "INSERT INTO bookings (start_utc, name, created_utc, service, end_utc) VALUES (?, ?, ?, ?, ?)",
+                    (_key(start), name, created, service.name, _key(end)),
                 )
         except sqlite3.IntegrityError:
             raise Refused("taken") from None  # the UNIQUE start time caught it
-        return Booking(cur.lastrowid, _local(start), name)
+        return Booking(cur.lastrowid, _local(start), name, service.name, end)
 
 
 # Made-up names only: demo data, never real people.

@@ -9,6 +9,16 @@ team = "the salon team"              # "the salon team will call you back"
 # The emergency rule (triple zero) is in code for every business.
 rules = ["Never give advice about skin or scalp conditions."]
 
+# D-046: what callers can book. The first is booked when none is named.
+# Each length is a whole number of slots (60 minutes here).
+[[services]]
+name = "haircut"
+minutes = 60
+
+[[services]]
+name = "colour"
+minutes = 120
+
 [calendar]
 timezone = "Australia/Sydney"
 opens = "09:00"

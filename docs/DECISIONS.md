@@ -2780,3 +2780,66 @@ matching code's line, and audio for both answers. Caller audio made
 with macOS `say` (49 lines, free). A breakage check of 11 faults: 10
 caught; the miss (the no-answer's audio not made) now has a test and is
 caught. 794 tests pass. No paid calls.
+
+## D-046 Services, step 1: the calendar knows how long a booking takes (2026-12-30)
+
+**Problem.** The build plan says service types must be configurable.
+Every booking was one slot long (30 minutes at the clinic, 60 at the
+salon), held only a name and a start time, and the calendar refused a
+time only if a booking *started* there. A salon colour takes two hours:
+booked at 10am it should block 11am, but nothing stopped a haircut at 11.
+
+**Decision.**
+1. Each business file lists its services, each with a name and a length
+   in minutes. Clinic: "standard consultation" 30, "long consultation"
+   60. Salon: "haircut" 60, "colour" 120. The first service is the one
+   booked when none is named, so every call stays the same until step 2.
+   A file with no `[[services]]` gets one service, "appointment", one
+   slot long (so a business with one kind of booking need not list it,
+   and the old test files load unchanged).
+2. The server will not start if: the list is empty or longer than 6
+   (each is a prompt line in step 2), two names are the same in any
+   case, a name is blank or not one line, a field is unknown, a length is
+   not a positive whole number of slots, or a length is longer than the
+   open day. Whole slots keep every start on the grid (9:00, 9:30, ...),
+   so D-044's "on the hour or half hour" stays true.
+3. A booking takes its time from start to end. The calendar refuses one
+   that overlaps another (`taken`, the code the call already handles) or
+   runs past closing (`outside_hours`, as before). Free times are only
+   the starts where the whole service fits.
+4. The bookings table gets `service` and `end_utc`. A file from before
+   gets the columns when it opens, and its old rows become the first
+   service, one slot long: what they were when booked. The UNIQUE start
+   stays as a second guard. The overlap check is in code, safe because
+   one server process handles calls one at a time.
+5. `check`, `free_slots` and `book` take an optional service; left out,
+   it is the first. session.py, notes.py and the eval runner don't change.
+
+**Behaviour.** None changes for callers: both businesses' first service
+is one slot, so every check gives the same answer as before.
+
+**Rejected.** Any length, not whole slots: a 45-minute service would put
+starts off the grid and make the free-times words false. Storing only
+the length and working out the end in SQL: the overlap query is plainer
+with the end stored. Dropping the UNIQUE start: it costs nothing and
+catches a bug in the overlap code.
+
+**Not in this change.** The caller choosing a service, and the read-back
+saying it: step 2. Required caller fields (a phone number): step 3.
+
+**Checked (2026-12-30).** The 794 old tests pass with no test edited.
+34 new tests (tests/test_services.py): a two-hour booking blocks the
+slots it covers and frees the one it ends at; overlaps from either side
+and around a short booking are refused, touching ends are not; a service
+must end by closing; free times skip starts where it won't fit; a
+booking keeps its service and end; an old-format file is filled in, and
+opening it again changes nothing; the file still refuses the same start;
+both files' lists, the left-out default, lookup in any case, and each
+bad list refused. 828 tests pass. A breakage check of 15 faults (overlap,
+touching ends, closing, free times, stored end, the fill-in, every file
+check): 15 caught, files restored (md5). No paid calls.
+Found while checking: the test run opens the real data/bookings.db (some
+older test starts the app on the default path), so the real file got the
+new columns then. Its 10 demo bookings are all there, each the first
+service with a 30-minute end. Tests touching the real file is older than
+this change; noted as a follow-up.

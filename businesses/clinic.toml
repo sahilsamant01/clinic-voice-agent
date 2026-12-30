@@ -11,6 +11,17 @@ team = "the clinic team"             # "the clinic team will call you back"
 # (triple zero) is in code for every business, so it can't be deleted here.
 rules = ["Never give medical advice or opinions about symptoms."]
 
+# D-046: what callers can book. The first is booked when none is named.
+# Each length is a whole number of slots, so every start stays on the
+# half hour. Keep the list short: each service is a line in the prompt.
+[[services]]
+name = "standard consultation"
+minutes = 30
+
+[[services]]
+name = "long consultation"
+minutes = 60
+
 [calendar]
 timezone = "Australia/Sydney"
 opens = "09:00"

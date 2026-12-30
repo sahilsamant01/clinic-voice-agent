@@ -275,7 +275,17 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    helper that broke on holidays fixed. 794 tests. Not yet live: the
    next scripted run shows the honest caller (or run_eval.py change-mind,
    ~1.5 cents, ask first).
-   Then D-046: service types and required caller fields (own plan).
+   D-046 (planned in 4 steps: calendar, the call asks the service,
+   required caller fields such as a phone, live check).
+   D-046 step 1: services in the business file (clinic: standard 30 /
+   long 60 consultation; salon: haircut 60 / colour 120; first is the
+   default). A booking lasts its service's length; overlaps and running
+   past closing are refused; free times fit the whole service. Bookings
+   table has service and end_utc; old files filled in on open. Callers
+   hear no change. 828 tests, breakage 15/15. Next: step 2 (the call
+   asks which service; prompt change, so a paid eval after, ask first).
+   Open choices for step 3: salon asks for a phone, clinic not
+   (suggested). FOLLOW-UP: the test run opens the real data/bookings.db.
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

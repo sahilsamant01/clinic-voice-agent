@@ -132,6 +132,28 @@ class Calendar(BaseModel):
 
 MAX_NAME_CHARS = 40   # a name said aloud: longer is a sentence, not a name
 MAX_RULES = 10
+MAX_SERVICES = 6      # D-046: each one is a line in the prompt (step 2)
+
+
+class Service(BaseModel):
+    """D-046: one thing a caller can book, and how long it takes."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(max_length=MAX_NAME_CHARS)   # "haircut": what callers say and hear
+    minutes: StrictInt = Field(gt=0)
+
+    @field_validator("name")
+    @classmethod
+    def _one_line(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("must not be blank")
+        if "\n" in v or v != v.strip():
+            raise ValueError("must be one line with no spaces around it")
+        return v
+
+    @cached_property
+    def length(self) -> timedelta:
+        return timedelta(minutes=self.minutes)
 
 
 class Business(BaseModel):
@@ -144,6 +166,10 @@ class Business(BaseModel):
     team: str = Field(max_length=MAX_NAME_CHARS)     # "the clinic team": who calls back
     rules: list[str] = Field(max_length=MAX_RULES)   # this business's own rules for the prompt
     calendar: Calendar
+    # D-046: what callers can book. The first is booked when none is named.
+    # Left out: one service, "appointment", one slot long.
+    services: list[Service] = Field(default=None, min_length=1, max_length=MAX_SERVICES,
+                                    validate_default=False)
 
     @field_validator("kind", "called", "team")
     @classmethod
@@ -163,6 +189,35 @@ class Business(BaseModel):
             if "\n" in rule:
                 raise ValueError("each rule must be one line")
         return v
+
+    @model_validator(mode="after")
+    def _services_fit(self) -> "Business":
+        cal = self.calendar
+        if self.services is None:
+            object.__setattr__(self, "services", [Service(name="appointment", minutes=cal.slot_minutes)])
+            return self
+        names = [s.name.casefold() for s in self.services]
+        if len(set(names)) != len(names):
+            raise ValueError("services: two services have the same name")
+        day = (cal.closes.hour * 60 + cal.closes.minute) - (cal.opens.hour * 60 + cal.opens.minute)
+        for s in self.services:
+            if s.minutes % cal.slot_minutes:
+                raise ValueError(f"services: {s.name!r} takes {s.minutes} minutes, "
+                                 f"not a whole number of {cal.slot_minutes}-minute slots")
+            if s.minutes > day:
+                raise ValueError(f"services: {s.name!r} takes {s.minutes} minutes, longer than the open day")
+        return self
+
+    @property
+    def default_service(self) -> Service:
+        return self.services[0]
+
+    def service(self, name: str | None) -> Service | None:
+        """The service with this name (any case), the first one for None,
+        or None for a name not on the list."""
+        if name is None:
+            return self.default_service
+        return next((s for s in self.services if s.name.casefold() == name.casefold()), None)
 
 
 def cap(words: str) -> str:
