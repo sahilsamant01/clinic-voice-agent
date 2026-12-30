@@ -11,6 +11,8 @@ from datetime import date, datetime, time, timedelta
 from datetime import date as Date, time as Time  # fields below are named date/time
 
 from clinic_voice.appointments import CLOSE, OPEN, TZ
+from clinic_voice import business
+from clinic_voice.business import Service
 from clinic_voice.facts import Facts
 
 DAYS_OFFERED = 14   # the model may only name a day from today to today + 14
@@ -236,6 +238,7 @@ class BookingState:
     name: str | None = None
     date: Date | None = None
     time: Time | None = None
+    service: str | None = None      # D-046 step 2: a name from the business file, or None (not said)
     last_check: str | None = None   # "free" or a calendar reason code ("taken", ...)
     pending: tuple | None = None    # D-025: the exact details code read back, waiting for a yes
     booked: tuple | None = None     # D-025: what code booked (one per call)
@@ -266,6 +269,8 @@ class BookingState:
             self.date = f.date
         if f.time is not None:
             self.time = f.time
+        if f.service is not None:
+            self.service = f.service
 
     def _stale(self, name: str) -> bool:
         """D-036: the model repeating the name as heard before it was spelled.
@@ -331,11 +336,20 @@ class BookingState:
     def count(self, status: str) -> None:
         self.facts[status] += 1
 
+    def chosen(self) -> Service:
+        """D-046 step 2: the service named, else the first one."""
+        biz = business.BUSINESS
+        return biz.service(self.service) or biz.default_service
+
     def details(self) -> tuple | None:
-        """(name, date, time) when all are known, else None."""
+        """(name, date, time, service) when all are known, else None.
+        D-046 step 2: a business that asks for the service needs it named;
+        otherwise an unnamed service is the first one."""
         if self.name is None or self.date is None or self.time is None:
             return None
-        return (self.name, self.date, self.time)
+        if self.service is None and business.BUSINESS.asks_service:
+            return None
+        return (self.name, self.date, self.time, self.chosen().name)
 
     def slot(self) -> datetime | None:
         if self.date is None or self.time is None:
@@ -347,12 +361,14 @@ class BookingState:
         earlier replies as JSON. Never logged."""
         return {"name": self.name,
                 "date": self.date.isoformat() if self.date else None,
-                "time": self.time.strftime("%H:%M") if self.time else None}
+                "time": self.time.strftime("%H:%M") if self.time else None,
+                "service": self.service}
 
     def summary(self) -> dict:
         """For logs: which details are known, never what they are."""
         return {"name": self.name is not None, "date": self.date is not None,
-                "time": self.time is not None, "check": self.last_check, "facts": dict(self.facts),
+                "time": self.time is not None, "service": self.service,   # a file name, not caller words
+                "check": self.last_check, "facts": dict(self.facts),
                 "booked": self.booked is not None, "callback": self.callback,
                 "spelled": self.spelling_codes()[0], "first_spelled": self.spelling_codes()[1],
                 "confirming": self.candidate is not None}

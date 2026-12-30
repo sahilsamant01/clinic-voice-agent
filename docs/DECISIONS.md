@@ -2843,3 +2843,68 @@ older test starts the app on the default path), so the real file got the
 new columns then. Its 10 demo bookings are all there, each the first
 service with a 30-minute end. Tests touching the real file is older than
 this change; noted as a follow-up.
+
+## D-046 Services, step 2: the call knows which service (2026-12-30)
+
+**Problem.** After step 1 the calendar knows each service's length, but
+the call always booked the first one. A salon caller wanting a colour got
+a one-hour haircut slot, and the read-back never said which service, so
+the caller couldn't catch it.
+
+**Decision.**
+1. The reply gets a `service` field whose allowed values are the
+   business's service names or null, written into the reply format, so
+   Groq must pick from the list (as with `readback`). Code checks it
+   again and keeps the name as the file writes it; a name not on the list
+   is dropped. The model maps the caller's words ("a trim") to the list;
+   the read-back is where a wrong mapping is caught.
+2. A file setting, `ask_service`. True (salon): the note asks for the
+   service first, then day, time and name, as its length decides which
+   times are free; there is no read-back until it is named. False
+   (clinic): never asked; the first service is booked unless the caller
+   names another. A business with one service is never asked.
+3. Free times, the time check and the booking use the named service,
+   else the first.
+4. The read-back and booked lines say the service when there is more
+   than one: "Just to check: Jordan Lee, a colour on Tuesday 5 January
+   at 10 am. Shall I book that?" So the clinic's read-back says "a
+   standard consultation": the caller hears the default and can change it.
+5. A different service after the read-back is a change, like a changed
+   day or time: the details are read back again.
+6. The log summary may hold the service name: it comes from the business
+   file, not the caller's words.
+
+**Behaviour.** Clinic: the read-back and booked lines say the service;
+the prompt has one more instruction line and the reply one more field.
+Every clinic note is the same as before. Salon: one more question, and
+times fit the service.
+
+**Rejected.** Always asking at the clinic: one more turn on every call
+for a choice nearly every caller makes the same way. Code matching
+service words itself, like the day words (D-023): callers name services
+in too many ways; the fixed list plus the read-back is safer. Leaving the
+service out of the clinic's read-back: the caller would never hear the
+default.
+
+**Not in this change.** Required caller fields (a phone number): step 3.
+Salon calls in the eval: step 4.
+
+**Checked (2026-12-30).** Text comparison of 38 clinic texts before and
+after (prompt for four dates, the reply format, history JSON, the lines,
+12 notes in different states): only the read-back and booked lines (now
+with "a standard consultation"), the prompt's new service line, and the
+reply format and history JSON's new field changed. All 12 notes are the
+same. Of the 828 old tests, 8 pinned the reply's exact shape (the new
+field) and 10 lines in them were edited (test_booking 4, test_facts 3,
+test_audio_ws 2, test_bargein 1); the ~30 read-back tests needed no edit,
+as they build the line with readback_line. 26 new tests: 22 in
+tests/test_service_call.py (the list check, the prompt line, details
+with and without asking, the lines and "an", one service never said or
+asked, the note asking first, Known, free times and the time check
+fitting the service) and 4 calls end to end (a long consultation read
+back and booked for 60 minutes; asked first, no read-back until named; a
+changed service read back again; a long one past closing not read back).
+854 tests pass. A breakage check of 19 faults: 18 caught; the miss (next
+free times ignoring the service) now has a test and is caught (19/19).
+One free Groq request with the new format: accepted, and "I'd like a long
+consultation" gave service "long consultation". No paid calls yet.

@@ -282,8 +282,14 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    default). A booking lasts its service's length; overlaps and running
    past closing are refused; free times fit the whole service. Bookings
    table has service and end_utc; old files filled in on open. Callers
-   hear no change. 828 tests, breakage 15/15. Next: step 2 (the call
-   asks which service; prompt change, so a paid eval after, ask first).
+   hear no change. 828 tests, breakage 15/15.
+   D-046 step 2: the reply has a service field (only the file's names);
+   ask_service in the file (salon true: asked first; clinic false: first
+   service unless named). Free times and checks fit the service; the
+   read-back and booked lines say it ("a standard consultation" at the
+   clinic now). Clinic notes unchanged (38 texts compared). 854 tests,
+   breakage 19/19, one free Groq check OK. NOT YET LIVE: a clinic eval
+   run (~11 cents, ask first) to show nothing got worse. Next: step 3.
    Open choices for step 3: salon asks for a phone, clinic not
    (suggested). FOLLOW-UP: the test run opens the real data/bookings.db.
    name_conf from the runs: compare it with

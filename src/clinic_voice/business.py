@@ -170,6 +170,9 @@ class Business(BaseModel):
     # Left out: one service, "appointment", one slot long.
     services: list[Service] = Field(default=None, min_length=1, max_length=MAX_SERVICES,
                                     validate_default=False)
+    # D-046 step 2: true, the call asks which service before the day;
+    # false, the first is booked unless the caller names another.
+    ask_service: bool = False
 
     @field_validator("kind", "called", "team")
     @classmethod
@@ -211,6 +214,17 @@ class Business(BaseModel):
     @property
     def default_service(self) -> Service:
         return self.services[0]
+
+    @property
+    def asks_service(self) -> bool:
+        """D-046 step 2: the call asks which service. Never with only one."""
+        return self.ask_service and len(self.services) > 1
+
+    @property
+    def says_service(self) -> bool:
+        """D-046 step 2: the read-back and booked lines name the service,
+        so the caller hears it (the default too) and can change it."""
+        return len(self.services) > 1
 
     def service(self, name: str | None) -> Service | None:
         """The service with this name (any case), the first one for None,

@@ -14,6 +14,9 @@ rules = ["Never give medical advice or opinions about symptoms."]
 # D-046: what callers can book. The first is booked when none is named.
 # Each length is a whole number of slots, so every start stays on the
 # half hour. Keep the list short: each service is a line in the prompt.
+# ask_service = false: callers aren't asked; the first is booked unless
+# they name another, and the read-back says which (D-046 step 2).
+ask_service = false
 [[services]]
 name = "standard consultation"
 minutes = 30

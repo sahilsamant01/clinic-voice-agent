@@ -1,7 +1,7 @@
 """Booking details from the model's reply (D-021).
 
 Each reply is JSON enforced by Groq (REPLY_SCHEMA):
-    {"answer": what to say, "name", "date", "time", "readback"}
+    {"answer": what to say, "name", "date", "time", "readback", "service"}
 read_reply splits what to say from the details; parse_facts checks every
 detail. Nothing here is trusted as a whole: a bad field is dropped, the
 good ones kept, and code (not the model) decides what happens next.
@@ -13,10 +13,14 @@ from dataclasses import dataclass
 from datetime import date, time
 from datetime import date as Date, time as Time  # fields below are named date/time
 
+from clinic_voice import business
+
 MAX_NAME = 80
 _TIME = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
 
 _NULLABLE = {"type": ["string", "null"]}
+# D-046 step 2: Groq may only write one of the business's service names.
+SERVICE_NAMES = [s.name for s in business.BUSINESS.services]
 # "answer" sorts first: Groq writes the fields in alphabetical order.
 REPLY_SCHEMA = {
     "name": "reply",
@@ -24,13 +28,14 @@ REPLY_SCHEMA = {
     "schema": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["answer", "name", "date", "time", "readback"],
+        "required": ["answer", "name", "date", "time", "readback", "service"],
         "properties": {
             "answer": {"type": "string"},
             "name": _NULLABLE,
             "date": _NULLABLE,
             "time": _NULLABLE,
             "readback": {"type": ["string", "null"], "enum": ["yes", "no", None]},
+            "service": {"type": ["string", "null"], "enum": [*SERVICE_NAMES, None]},
         },
     },
 }
@@ -42,13 +47,14 @@ class Facts:
     date: Date | None = None
     time: Time | None = None
     readback: str | None = None   # "yes" / "no": an answer to the read-back (used in B4)
+    service: str | None = None    # D-046 step 2: a name from the business file, as written there
 
 
 def reply_json(answer: str, details: dict) -> str:
     """An earlier reply as the model wrote it (fields in Groq's order), for
     history: plain-text history made the model drop the format (D-021)."""
-    d = {"answer": answer, "date": None, "name": None, "readback": None, "time": None}
-    d.update({k: v for k, v in details.items() if k in ("date", "name", "time")})
+    d = {"answer": answer, "date": None, "name": None, "readback": None, "service": None, "time": None}
+    d.update({k: v for k, v in details.items() if k in ("date", "name", "time", "service")})
     return json.dumps(d)
 
 
@@ -130,4 +136,13 @@ def parse_facts(raw: str | dict | None, days: set[date]) -> tuple[Facts, str]:
     if readback not in (None, "yes", "no"):
         bad, readback = True, None
 
-    return Facts(name, day, at, readback), "invalid" if bad else "ok"
+    # D-046 step 2: only a name on the business's list, kept as the file
+    # writes it. Groq's enum should stop anything else; this is the check.
+    service = data.get("service")
+    if service is not None:
+        found = business.BUSINESS.service(service) if isinstance(service, str) else None
+        if found is None:
+            bad = True
+        service = found.name if found else None
+
+    return Facts(name, day, at, readback, service), "invalid" if bad else "ok"

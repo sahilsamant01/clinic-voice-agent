@@ -80,16 +80,18 @@ def test_bad_detail_keeps_the_answer():
 def test_schema_puts_answer_first_and_requires_every_field():
     props = list(REPLY_SCHEMA["schema"]["properties"])
     assert sorted(props)[0] == "answer"          # Groq orders fields alphabetically
-    assert set(REPLY_SCHEMA["schema"]["required"]) == set(props) == {"answer", "name", "date", "time", "readback"}
+    assert set(REPLY_SCHEMA["schema"]["required"]) == set(props) == {"answer", "name", "date", "time", "readback",
+                                                                      "service"}
     assert REPLY_SCHEMA["strict"] is True
 
 
 def test_reply_json_matches_what_groq_writes():
     # Same field order as Groq's replies (alphabetical), so history shows the format.
     from clinic_voice.facts import reply_json
-    assert reply_json("Hi.", {}) == '{"answer": "Hi.", "date": null, "name": null, "readback": null, "time": null}'
+    assert reply_json("Hi.", {}) == ('{"answer": "Hi.", "date": null, "name": null, "readback": null, '
+                                     '"service": null, "time": null}')
     assert reply_json("Ok.", {"name": "Jo", "date": "2026-12-17", "time": "10:00"}) == (
-        '{"answer": "Ok.", "date": "2026-12-17", "name": "Jo", "readback": null, "time": "10:00"}')
+        '{"answer": "Ok.", "date": "2026-12-17", "name": "Jo", "readback": null, "service": null, "time": "10:00"}')
 
 
 def test_plain_messages_turn_a_json_request_into_plain_speech():

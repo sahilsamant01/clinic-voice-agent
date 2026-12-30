@@ -53,6 +53,7 @@ from typing import Protocol
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
+from clinic_voice import business
 from clinic_voice.bargein import echo_score, for_model, heard_text, judge_interruption, words
 from clinic_voice.chunker import first_sentence
 from clinic_voice.config import Settings
@@ -469,7 +470,7 @@ class CallSession:
                if (cb := self.callback_saved) else None,
                # D-026: what code actually booked (the details may change after)
                "booked_slot": {"name": b.booked[0], "date": b.booked[1].isoformat(),
-                               "time": b.booked[2].strftime("%H:%M")} if b.booked else None}
+                               "time": b.booked[2].strftime("%H:%M"), "service": b.booked[3]} if b.booked else None}
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as f:
             f.write(json.dumps(row) + "\n")
@@ -896,7 +897,7 @@ class CallSession:
         if self.closed_asked and not b.pending:
             now = clinic_now()
             next_open = next((d for d in sorted(self.days)
-                              if d > self.closed_asked and self.appointments.free_slots(d, now)), None)
+                              if d > self.closed_asked and self.appointments.free_slots(d, now, b.chosen())), None)
             log.info("turn %d closed day: code offers the next open day", number)
             return closed_day_line(self.closed_asked, next_open, holiday_name(self.closed_asked))
         if b.pending:
@@ -936,7 +937,7 @@ class CallSession:
                 return spell_line(b.name, again=b.spell_asked > 1, first=first)
             b.pending, b.asked_again = now_details, False
             log.info("turn %d readback", number)
-            return readback_line(*now_details)
+            return readback_line(*now_details)   # D-046 step 2: with the service
         return None
 
     def _callback_step(self, number: int) -> str | None:
@@ -977,17 +978,18 @@ class CallSession:
 
     def _book(self, number: int) -> str:
         b = self.booking
-        name, day, at = b.pending
+        name, day, at, service = b.pending
         b.pending = None
         try:
-            self.appointments.book(datetime.combine(day, at, tzinfo=TZ), name, clinic_now())
+            self.appointments.book(datetime.combine(day, at, tzinfo=TZ), name, clinic_now(),
+                                   business.BUSINESS.service(service))
         except Refused as e:
             b.last_check = e.reason
             log.info("turn %d booking refused: %s", number, e.reason)
             return JUST_TAKEN if e.reason == "taken" else CANT_BOOK
-        b.booked = (name, day, at)
+        b.booked = (name, day, at, service)
         log.info("turn %d booked", number)
-        return booked_line(day, at)
+        return booked_line(day, at, service)
 
     def _take_facts(self, number: int, facts: Facts, status: str, caller_text: str = "") -> None:
         """Shadow mode (D-021): fill the checklist from the reply's details and
@@ -1015,7 +1017,8 @@ class CallSession:
             # D-023: the model left the day blank; take it from the caller's
             # own words when they are clear. Never overrides the model.
             now = clinic_now()
-            today_free = self.appointments is None or bool(self.appointments.free_slots(now.date(), now))
+            today_free = self.appointments is None or bool(
+                self.appointments.free_slots(now.date(), now, self.booking.chosen()))
             day = day_from_words(caller_text, now.date(), self.days, today_free)  # D-032
             if day:
                 facts, date_by = replaced(facts, date=day), "code"
@@ -1054,7 +1057,7 @@ class CallSession:
             log.info("turn %d day_unbookable=%s", number, why)
         slot = self.booking.slot()
         if slot and self.appointments:
-            self.booking.last_check = self.appointments.check(slot, clinic_now()) or "free"
+            self.booking.last_check = self.appointments.check(slot, clinic_now(), self.booking.chosen()) or "free"
         b = self.booking.summary()  # booleans and codes only, never the details
         log.info("turn %d facts %s; date_by=%s; time_by=%s; known name=%s date=%s time=%s check=%s",
                  number, status, date_by, time_by, b["name"], b["date"], b["time"], b["check"])

@@ -34,7 +34,7 @@ def test_summary_has_no_words():
     s.count("ok"); s.count("missing")
     summary = s.summary()
     assert "Jordan" not in str(summary)
-    assert summary == {"name": True, "date": True, "time": False, "check": None,
+    assert summary == {"name": True, "date": True, "time": False, "service": None, "check": None,
                        "facts": {"ok": 1, "missing": 1, "invalid": 0}, "booked": False,
                        "callback": False, "spelled": None, "first_spelled": None, "confirming": False}
 
@@ -49,9 +49,9 @@ def test_system_prompt_lists_days_to_copy_and_asks_for_json():
 
 def test_fields_are_the_known_details_as_text():
     s = BookingState()
-    assert s.fields() == {"name": None, "date": None, "time": None}
+    assert s.fields() == {"name": None, "date": None, "time": None, "service": None}
     s.merge(Facts(name="Jo", date=date(2026, 12, 17), time=time(10, 0)))
-    assert s.fields() == {"name": "Jo", "date": "2026-12-17", "time": "10:00"}
+    assert s.fields() == {"name": "Jo", "date": "2026-12-17", "time": "10:00", "service": None}
 
 
 # --- D-023: day words in the caller's own text ---
@@ -167,7 +167,7 @@ def test_unsayable_names(name):
 def test_state_details_and_one_booking():
     from datetime import time as T
     s = BookingState(name="Priya Shah", date=date(2026, 12, 18), time=T(10, 0))
-    assert s.details() == ("Priya Shah", date(2026, 12, 18), T(10, 0))
+    assert s.details() == ("Priya Shah", date(2026, 12, 18), T(10, 0), "standard consultation")   # D-046: the first service
     assert BookingState(name="X").details() is None        # incomplete
     assert s.pending is None and s.booked is None and s.declined is None
 

@@ -1508,7 +1508,7 @@ def test_earlier_replies_go_to_the_model_as_json(client, stt, vad, llm, tts):
     assert json.loads(first[1]["content"])["answer"] == GREETING          # the greeting, as JSON
     reply = json.loads(next(m["content"] for m in second[2:] if m["role"] == "assistant"))
     assert reply == {"answer": "Sure, what time?", "date": day.isoformat(), "name": "Priya Shah",
-                     "readback": None, "time": "08:00"}                   # with what code knew then
+                     "readback": None, "service": None, "time": "08:00"}  # with what code knew then
 
 
 @pytest.mark.settings(llm_json_reply=True, speculative_start=False)
@@ -2108,7 +2108,8 @@ def test_eval_state_says_whether_it_was_booked(client, cal, stt, vad, llm, tmp_p
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
     assert row["booked"] is True
     # D-026: the slot code actually booked, which can differ from the final details
-    assert row["booked_slot"] == {"name": "Priya Shah", "date": day.isoformat(), "time": at.strftime("%H:%M")}
+    assert row["booked_slot"] == {"name": "Priya Shah", "date": day.isoformat(), "time": at.strftime("%H:%M"),
+                                  "service": "standard consultation"}   # D-046
 
 
 @pytest.mark.settings(**B4, clinic_note=True)
@@ -3246,3 +3247,97 @@ def test_jordan_spelled_as_jdan_is_asked_again_and_booked_as_jordan(client, cal,
     assert "Jordan" not in caplog.text and "J. D. A. N" not in caplog.text   # no words in logs
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
     assert row["first_spelled"] == "yes" and row["booked_slot"]["name"] == "Jordan Lee"
+
+
+# --- D-046 step 2: the call knows which service ---
+
+def _reply_s(answer, name=None, day=None, at=None, readback=None, service=None):
+    return (json.dumps({"answer": answer, "date": day.isoformat() if day else None, "name": name,
+                        "readback": readback, "service": service,
+                        "time": at.strftime("%H:%M") if at else None}),)
+
+
+def _free_hour(cal):
+    """A weekday time free for a whole long consultation (60 minutes)."""
+    from datetime import datetime, time as T, timedelta
+    from clinic_voice.appointments import TZ, is_open
+    from clinic_voice.booking import clinic_now
+    from clinic_voice.business import BUSINESS
+    long = BUSINESS.service("long consultation")
+    day = clinic_now().date() + timedelta(days=2)
+    while True:
+        if is_open(day):
+            for h in (10, 11, 14, 15):
+                if cal.check(datetime.combine(day, T(h, 0), tzinfo=TZ), clinic_now(), long) is None:
+                    return day, T(h, 0)
+        day += timedelta(days=1)
+
+
+@pytest.fixture
+def asks_service(tmp_path, monkeypatch):
+    """The clinic, but it asks which service (as the salon does)."""
+    from pathlib import Path
+    from clinic_voice import business
+    text = (Path(__file__).resolve().parents[1] / "businesses" / "clinic.toml").read_text()
+    p = tmp_path / "clinic.toml"
+    p.write_text(text.replace("\nask_service = false\n", "\nask_service = true\n"))
+    monkeypatch.setattr(business, "BUSINESS", business.load_business(p))
+
+
+@pytest.mark.settings(**B4)
+def test_a_named_service_is_read_back_and_booked_for_its_length(client, cal, stt, vad, llm):
+    from datetime import datetime, timedelta
+    from clinic_voice.appointments import TZ
+    day, at = _free_hour(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at, service="long consultation"),
+                                        _reply_s("Great.", readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["A long consultation please, Priya Shah.", "Yes."]}
+    replies = _turns(client, 2)
+    assert replies[1]["text"] == readback_line("Priya Shah", day, at, "long consultation")
+    assert "a long consultation on" in replies[1]["text"]
+    assert replies[2]["text"] == booked_line(day, at, "long consultation")
+    [b] = [b for b in cal.bookings_on(day) if b.name == "Priya Shah"]
+    assert (b.name, b.service, b.end) == ("Priya Shah", "long consultation",
+                                          datetime.combine(day, at, tzinfo=TZ) + timedelta(minutes=60))
+
+
+@pytest.mark.settings(**B4)
+def test_a_business_that_asks_reads_back_only_once_the_service_is_named(client, cal, stt, vad, llm, asks_service):
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("And what would you like to book?", "Priya Shah", day, at),
+                                        _reply_s("Thanks.", service="standard consultation")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Priya Shah, Thursday at ten.", "Just a normal one."]}
+    replies = _turns(client, 2)
+    assert replies[1]["text"] == "And what would you like to book?"     # no read-back yet: the model asks
+    assert replies[2]["text"] == readback_line("Priya Shah", day, at, "standard consultation")
+    assert [b for b in cal.bookings_on(day) if b.name == "Priya Shah"] == []
+
+
+@pytest.mark.settings(**B4)
+def test_a_changed_service_after_the_read_back_is_read_back_again(client, cal, stt, vad, llm):
+    day, at = _free_hour(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at),
+                                        _reply_s("Sure.", service="long consultation"),
+                                        _reply_s("Great.", readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["Priya Shah.", "Actually, make it a long one.", "Yes."]}
+    replies = _turns(client, 3)
+    assert replies[1]["text"] == readback_line("Priya Shah", day, at, "standard consultation")
+    assert replies[2]["text"] == readback_line("Priya Shah", day, at, "long consultation")
+    assert replies[3]["text"] == booked_line(day, at, "long consultation")
+    assert [b.service for b in cal.bookings_on(day) if b.name == "Priya Shah"] == ["long consultation"]
+
+
+@pytest.mark.settings(**B4)
+def test_a_service_that_runs_past_closing_is_not_read_back(client, cal, stt, vad, llm):
+    from datetime import time as T
+    day, _ = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("That one ends after we close.", "Priya Shah", day, T(16, 30),
+                                                 service="long consultation")]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["A long consultation at four thirty, Priya Shah."]}
+    replies = _turns(client, 1)
+    assert replies[1]["text"] == "That one ends after we close."
+    assert [b for b in cal.bookings_on(day) if b.name == "Priya Shah"] == []

@@ -60,6 +60,7 @@ and it never lists the fields.
 - name: the caller's own name as they said it in this call, or null.
 - date: copy the YYYY-MM-DD of the day they asked for from the list below, or null. Never work a date out yourself.
 - time: 24-hour HH:MM, or null. {called} is open {hours}, so "two" means 14:00 and "half nine" means 09:30.
+- service: the one the caller asked for, copied from this list: {services}. Otherwise null.
 - Give the latest details the caller has stated anywhere in this call. If they changed one, give the new one.
 - Only what the caller said. Never copy details from your own replies.
 - readback: "yes" or "no" only when the caller is answering "Shall I book that?", otherwise null.
@@ -88,7 +89,8 @@ def system_prompt(today) -> str:
     # D-044: the words and hours come from the business file, not typed here.
     biz = business.BUSINESS
     return rules_prompt(biz) + "\n" + FACTS_INSTRUCTIONS.format(
-        days="\n".join(lines), hours=biz.calendar.hours_words(), called=cap(biz.called))
+        days="\n".join(lines), hours=biz.calendar.hours_words(), called=cap(biz.called),
+        services=", ".join(s.name for s in biz.services))
 
 
 # Said when the reply fails (timeout, rate limit, outage). Fixed text, so it
@@ -138,9 +140,20 @@ def passed_on_line(biz: Business) -> str:
 PASSED_ON_LINE = passed_on_line(BUSINESS)
 
 
-def readback_line(name: str, day, at) -> str:
+def service_words(service: str | None) -> str:
+    """D-046 step 2: "a colour " before the day when the business has more
+    than one service (None is the first), else nothing."""
+    from clinic_voice import business
+    biz = business.BUSINESS
+    if not biz.says_service:
+        return ""
+    name = (biz.service(service) or biz.default_service).name
+    return f"{'an' if name[:1].lower() in 'aeiou' else 'a'} {name} on "
+
+
+def readback_line(name: str, day, at, service: str | None = None) -> str:
     from clinic_voice.notes import spoken_day, spoken_time
-    return f"Just to check: {name}, {spoken_day(day)} at {spoken_time(at)}. Shall I book that?"
+    return f"Just to check: {name}, {service_words(service)}{spoken_day(day)} at {spoken_time(at)}. Shall I book that?"
 
 
 def closed_day_line(day, next_open, holiday: str | None = None) -> str:
@@ -177,6 +190,6 @@ def letters_line(word: str) -> str:
     return f"I have {', '.join(word.upper())}. Is that right?"
 
 
-def booked_line(day, at) -> str:
+def booked_line(day, at, service: str | None = None) -> str:
     from clinic_voice.notes import spoken_day, spoken_time
-    return f"You're booked for {spoken_day(day)} at {spoken_time(at)}. See you then."
+    return f"You're booked for {service_words(service)}{spoken_day(day)} at {spoken_time(at)}. See you then."

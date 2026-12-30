@@ -11,6 +11,9 @@ rules = ["Never give advice about skin or scalp conditions."]
 
 # D-046: what callers can book. The first is booked when none is named.
 # Each length is a whole number of slots (60 minutes here).
+# ask_service = true: the call asks which service before the day, as its
+# length decides which times are free (D-046 step 2).
+ask_service = true
 [[services]]
 name = "haircut"
 minutes = 60

@@ -96,7 +96,8 @@ def test_for_model_can_show_replies_as_json():
                {"role": "user", "content": "Book Thursday"},
                {"role": "assistant", "content": "Sure, what time?", "details": {"date": "2026-12-17"}, "heard": "Sure"}]
     out = for_model(history, style="json")
-    assert json.loads(out[0]["content"]) == {"answer": "Hi.", "date": None, "name": None, "readback": None, "time": None}
+    assert json.loads(out[0]["content"]) == {"answer": "Hi.", "date": None, "name": None, "readback": None,
+                                             "service": None, "time": None}
     assert out[1] == {"role": "user", "content": "Book Thursday"}
     assert json.loads(out[2]["content"])["date"] == "2026-12-17"
     assert out[3]["role"] == "system"            # the interrupted note still follows
