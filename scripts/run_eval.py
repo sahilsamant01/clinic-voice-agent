@@ -279,7 +279,7 @@ async def run_business(script: dict) -> None:
     scores = []
     booking_rows = []   # D-026
     groq_rows = []      # D-033: every reply's times, ms only
-    slow_retries = 0    # D-035
+    hedges, hedge_wins = 0, {"first": 0, "second": 0}   # D-053
     stt_behind = 0      # D-039
     stt_reconnects = 0  # D-039 step 2
     all_reads = []      # D-045: letters read-backs, every call
@@ -312,7 +312,9 @@ async def run_business(script: dict) -> None:
             state = json.loads(rows[-1]) if len(rows) == len(scores) + 1 else None  # this call's row
             score = score_call(spec.get("expect", {}), state, today)
             groq_rows += (state or {}).get("groq_times") or []
-            slow_retries += (state or {}).get("slow_retries") or 0
+            hedges += (state or {}).get("hedges") or 0
+            for k, n in ((state or {}).get("hedge_wins") or {}).items():
+                hedge_wins[k] = hedge_wins.get(k, 0) + n
             stt_behind += (state or {}).get("stt_behind") or 0
             stt_reconnects += (state or {}).get("stt_reconnects") or 0
             scores.append(score)
@@ -368,8 +370,9 @@ async def run_business(script: dict) -> None:
     print(f"\nlatency log: {log_path.relative_to(ROOT)}")
     print(report(load(log_path)))
     print(groq_report(groq_rows))
-    deadline = os.environ.get("LLM_FIRST_TEXT_S", Settings.model_fields["llm_first_text_s"].default)
-    print(f"slow retries (D-035, no text by {deadline} s; 0 = off): {slow_retries}")
+    hedge_s = os.environ.get("LLM_HEDGE_S", Settings.model_fields["llm_hedge_s"].default)
+    print(f"second requests (D-053, no text by {hedge_s} s; 0 = off): {hedges}; "
+          f"answered by the first {hedge_wins.get('first', 0)}, the second {hedge_wins.get('second', 0)}")
     print(f"asked to repeat, Deepgram behind (D-039): {stt_behind}; reconnects: {stt_reconnects}")
     print("(simulated page: a real browser adds ~20 ms before sound; numbers are best case)")
     if warning := rate_limit_warning(log_path.with_suffix(".server.log").read_text()):

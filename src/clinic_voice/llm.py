@@ -14,6 +14,7 @@ any, are skipped: they are never spoken.
 """
 
 import asyncio
+import contextlib
 import json
 import time
 from collections.abc import AsyncIterator, Iterable
@@ -80,7 +81,7 @@ class GroqChat:
         temperature: float = 0.3,
         reasoning_effort: str | None = "none",
         timeout_s: float = 3.0,
-        first_text_s: float = 0,
+        hedge_s: float = 0,
         response_format: dict | None = None,
     ) -> None:
         # The client is shared by every call in the process so requests
@@ -99,10 +100,12 @@ class GroqChat:
         self.last_usage: dict | None = None
         self.remaining_tokens: str | None = None  # tokens/min left (rate limit)
         self.last_wait_s: float | None = None  # request sent -> first text (D-033)
-        # D-035: no text this long after sending -> ask once more (0: never).
-        self._first_text_s = first_text_s
-        self.slow_retries = 0            # this call's retries so far
-        self.last_slow_retry = False     # did the latest request need one?
+        # D-053: no text this long after sending -> send the same request
+        # again, keep both, use whichever answers first (0: never).
+        self._hedge_s = hedge_s
+        self.hedges = 0                  # this call's second requests so far
+        self.hedge_wins = {"first": 0, "second": 0}   # which one answered
+        self.last_hedge: str | None = None   # latest request: None, "first", "second" or "none"
 
     async def stream(self, messages: list[dict], plain: bool = False) -> AsyncIterator[str]:
         """plain=True: no reply format, so Groq has nothing to reject (D-021 fallback)."""
@@ -117,41 +120,102 @@ class GroqChat:
             body["reasoning_effort"] = self._reasoning_effort
         if self._response_format and not plain:
             body["response_format"] = self._response_format
-        self.last_slow_retry = False
-        if self._first_text_s > 0:
-            replies = self._stream_once(body)
+        self.last_hedge = None
+        self.last_usage = self.last_wait_s = None
+        if self._hedge_s <= 0:
+            rec: dict = {}
             try:
-                try:
-                    async with asyncio.timeout(self._first_text_s):
-                        first = await anext(replies)
-                except StopAsyncIteration:
-                    return  # an empty reply: the session asks again itself (D-017)
-                except TimeoutError:
-                    # Stuck in Groq's queue (D-033): nothing reached the caller
-                    # yet, so the same request once more costs them nothing.
-                    self.slow_retries += 1
-                    self.last_slow_retry = True
-                else:
-                    yield first
-                    async for piece in replies:
-                        yield piece
-                    return
+                async for piece in self._stream_once(body, rec):
+                    yield piece
             finally:
-                await replies.aclose()
-        async for piece in self._stream_once(body):  # the retry: no deadline of its own
+                self._keep(rec)
+            return
+        async for piece in self._hedged(body):
             yield piece
 
-    async def _stream_once(self, body: dict) -> AsyncIterator[str]:
+    def _keep(self, rec: dict) -> None:
+        """The answering request's figures (D-033) become the call's."""
+        self.last_usage = rec.get("usage")
+        self.last_wait_s = rec.get("wait")
+        if "remaining" in rec:
+            self.remaining_tokens = rec["remaining"]
+
+    async def _hedged(self, body: dict) -> AsyncIterator[str]:
+        """D-053: if no text comes by the hedge time, send the same request
+        again but keep the first: whichever sends text first is used and
+        the other cancelled. Nothing has reached the caller yet, so the
+        second request costs them nothing. An error or empty reply before
+        the hedge time is final (errors and empty replies have their own
+        handling); after it, the other request still counts."""
+        tries = []   # (name, stream, record, task waiting for its first piece)
+
+        def start(name: str) -> None:
+            rec: dict = {}
+            replies = self._stream_once(body, rec)
+            tries.append((name, replies, rec, asyncio.create_task(anext(replies))))
+
+        async def drop(t) -> None:
+            t[3].cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t[3]
+            await t[1].aclose()
+
+        start("first")
+        winner, first_piece, failures = None, None, {}
+        try:
+            done, _ = await asyncio.wait({tries[0][3]}, timeout=self._hedge_s)
+            if not done:
+                self.hedges += 1
+                start("second")
+            live = list(tries)
+            while live and winner is None:
+                done, _ = await asyncio.wait({t[3] for t in live}, return_when=asyncio.FIRST_COMPLETED)
+                for t in [t for t in live if t[3] in done]:
+                    live.remove(t)
+                    try:
+                        first_piece = t[3].result()
+                    except StopAsyncIteration:
+                        failures[t[0]] = None          # an empty reply
+                    except LlmError as e:
+                        failures[t[0]] = e
+                    else:
+                        winner = t   # the first with text (in sending order if both at once)
+                        break
+            for t in tries:
+                if t is not winner and not t[3].done():
+                    await drop(t)
+            if len(tries) > 1:
+                self.last_hedge = winner[0] if winner else "none"
+                if winner:
+                    self.hedge_wins[winner[0]] += 1
+            if winner is None:
+                error = failures.get("first") or failures.get("second")
+                if error:
+                    raise error
+                return   # empty replies: the session asks again itself (D-017)
+            try:
+                yield first_piece
+                async for piece in winner[1]:
+                    yield piece
+            finally:
+                self._keep(winner[2])
+        finally:
+            for t in tries:
+                if not t[3].done():
+                    await drop(t)
+                else:
+                    await t[1].aclose()
+
+    async def _stream_once(self, body: dict, rec: dict) -> AsyncIterator[str]:
+        """One request. Its figures go in `rec` (two may run at once, D-053)."""
         headers = {"Authorization": f"Bearer {self._api_key.get_secret_value()}"}
-        self.last_usage = None
-        self.last_wait_s = None
         sent = time.monotonic()
 
         try:
             async with self._client.stream(
                 "POST", self._url, json=body, headers=headers, timeout=self._timeout
             ) as response:
-                self.remaining_tokens = response.headers.get("x-ratelimit-remaining-tokens")
+                rec["remaining"] = response.headers.get("x-ratelimit-remaining-tokens")
                 if response.status_code != 200:
                     retry = response.headers.get("retry-after")
                     limited = response.status_code == 429
@@ -179,12 +243,12 @@ class GroqChat:
                                        code=code)
                     usage = chunk.get("x_groq", {}).get("usage") or chunk.get("usage")
                     if usage:
-                        self.last_usage = usage
+                        rec["usage"] = usage
                     for choice in chunk.get("choices", []):
                         text = choice.get("delta", {}).get("content")
                         if text:
-                            if self.last_wait_s is None:
-                                self.last_wait_s = time.monotonic() - sent
+                            if rec.get("wait") is None:
+                                rec["wait"] = time.monotonic() - sent
                             yield text
         except httpx.TimeoutException as e:
             raise LlmError(f"groq timeout ({type(e).__name__})") from None

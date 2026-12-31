@@ -124,7 +124,8 @@ class LlmClient(Protocol):
     last_usage: dict | None
     remaining_tokens: str | None
     last_wait_s: float | None  # D-033
-    slow_retries: int  # D-035: requests sent again after no text by the deadline
+    hedges: int  # D-053: second requests sent after no text by the hedge time
+    hedge_wins: dict  # D-053: which request answered, first or second
 
     def stream(self, messages: list[dict]) -> AsyncIterator[str]: ...
 
@@ -418,9 +419,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d code_answers=%d rate_limits=%d slow_retries=%d stt_behind=%d late_dropped=%d stt_reconnects=%d resent_s=%.1f groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d code_answers=%d rate_limits=%d hedges=%d hedge_wins=%s stt_behind=%d late_dropped=%d stt_reconnects=%d resent_s=%.1f groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.code_answers, self.rate_limits, self.llm.slow_retries, self.stt_behind, self.late_dropped, self.stt_reconnects, self.resent_s, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
+                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.code_answers, self.rate_limits, self.llm.hedges, self.llm.hedge_wins, self.stt_behind, self.late_dropped, self.stt_reconnects, self.resent_s, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -463,7 +464,7 @@ class CallSession:
                "first_spelled": b.spelling_codes()[1],  # D-042
                "phone": b.phone_result,   # D-046 step 3: "given"/"missing"/None, never the digits
                "groq_times": self.groq_times,  # D-033: ms only
-               "slow_retries": self.llm.slow_retries,  # D-035
+               "hedges": self.llm.hedges, "hedge_wins": self.llm.hedge_wins,  # D-053
                "stt_behind": self.stt_behind,          # D-039
                "stt_reconnects": self.stt_reconnects,  # D-039
                # D-043: the call-back request written for the clinic team

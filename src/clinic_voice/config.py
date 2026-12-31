@@ -84,8 +84,9 @@ class Settings(BaseSettings):
     llm_history_format: Literal["plain", "json"] = "json"
     llm_temperature: float = Field(default=0.3, ge=0, le=2)
     llm_timeout_s: float = Field(default=3.0, gt=0)
-    # D-035: no reply text this long after sending -> send it once more (0: off).
-    llm_first_text_s: float = Field(default=0.9, ge=0)
+    # D-053 (was D-035's retry): no reply text this long after sending -> send
+    # it once more, keep both, use whichever answers first (0: off).
+    llm_hedge_s: float = Field(default=0.7, ge=0)
     # D-036: ask the caller to spell their surname before the read-back.
     spell_names: bool = True
     spell_first_names: bool = True   # D-042: after the surname, the first name of a two-word name

@@ -184,7 +184,8 @@ class FakeLlm:
         self.last_usage = usage or {"prompt_tokens": 50, "completion_tokens": 4}
         self.remaining_tokens = "7900"
         self.last_wait_s = 0.4
-        self.slow_retries = 0
+        self.hedges = 0
+        self.hedge_wins = {"first": 0, "second": 0}
 
     async def stream(self, messages, plain=False):
         self.calls.append(messages)
@@ -1453,9 +1454,8 @@ def test_groq_times_are_logged_per_reply_and_kept_for_the_eval(client, stt, vad,
 
 
 @pytest.mark.settings(eval_state_path="EVAL_TMP")
-def test_slow_retries_are_in_the_call_summary_and_eval_state(client, stt, vad, llm, tts, tmp_path, caplog,
-                                                             monkeypatch):
-    # D-035: the client counts its retries; the session reports them, numbers only.
+def test_hedges_are_in_the_call_summary_and_eval_state(client, stt, vad, llm, tts, tmp_path, caplog, monkeypatch):
+    # D-053: the client counts its second requests and which one answered; the session reports them, numbers only.
     caplog.set_level(logging.INFO, logger="clinic_voice")
     llm["kwargs"] = {"pieces": _facts_reply(_a_weekday_soon())}
     vad["probs"] = SPEECH_THEN_QUIET
@@ -1463,15 +1463,17 @@ def test_slow_retries_are_in_the_call_summary_and_eval_state(client, stt, vad, l
     orig = FakeLlm.stream
 
     async def stream_counting_a_retry(self, messages, plain=False):
-        self.slow_retries += 1
+        self.hedges += 1
+        self.hedge_wins["first"] += 1
         async for piece in orig(self, messages, plain):
             yield piece
 
     monkeypatch.setattr(FakeLlm, "stream", stream_counting_a_retry)
     one_turn_call(client)
-    assert "slow_retries=1 stt_behind=0 late_dropped=0 stt_reconnects=0 resent_s=0.0 groq=" in caplog.text
+    assert ("hedges=1 hedge_wins={'first': 1, 'second': 0} stt_behind=0 late_dropped=0 stt_reconnects=0 "
+            "resent_s=0.0 groq=") in caplog.text
     [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
-    assert row["slow_retries"] == 1
+    assert row["hedges"] == 1 and row["hedge_wins"] == {"first": 1, "second": 0}
 
 
 def test_groq_times_missing_from_usage_log_none(client, stt, vad, llm, tts, caplog):

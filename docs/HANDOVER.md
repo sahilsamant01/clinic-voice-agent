@@ -280,6 +280,13 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
      speaks at once. Estimate: turns over 1.2 s 19 -> ~11 of 82; p95 not
      moved. Step 2 (D-053, to plan): Groq queue stalls (hedged request).
      Needs a paid scripted run to measure.
+   - (Done, D-053.) latency step 2: a slow Groq request gets a second one
+     at 0.7 s and both are kept; the first to answer wins (llm_hedge_s
+     replaces llm_first_text_s; hedges/hedge_wins replace slow_retries).
+     Free probe (25 requests): median 378 ms, slowest 1,017 ms, no long
+     stalls. Expected p95 ~1.9-2.0 s: still over 1.2 s. Next: one paid
+     scripted run (~14 cents, ask first) to measure D-052 + D-053, then
+     choose a bigger lever (silence wait, model, or a spoken filler).
    D-045: a spelling with 2+ letters of the heard word missing (in
    order, nothing else changed) is asked again once; the second try goes
    to the read-back. The scripted caller now says no to wrong letters

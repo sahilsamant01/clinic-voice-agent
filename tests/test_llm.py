@@ -275,63 +275,150 @@ def slow_sse(delay_s, *chunks):
     return body()
 
 
-def stalls_then_answers(first_delay_s=5.0, second_delay_s=0.0):
-    seen = []
+# --- D-053: a slow request gets a second one; both kept, the first to answer wins ---
+
+def requests(*plan):
+    """Request i follows plan[i]: a delay in seconds before it answers "r<i+1>"
+    (with usage), or ("error", delay) for a mid-stream Groq error after the
+    delay, or ("empty", delay), or ("429",). Records which requests were
+    closed before finishing (cancelled)."""
+    seen, closed = [], set()
 
     def handler(request):
         seen.append(json.loads(request.content))
-        delay = first_delay_s if len(seen) == 1 else second_delay_s
-        return httpx.Response(200, content=slow_sse(delay, delta(content="Hi"), "[DONE]"))
-    return handler, seen
+        i = len(seen) - 1
+        step = plan[i] if i < len(plan) else 0.0
+        if step == ("429",):
+            return httpx.Response(429, headers={"retry-after": "7"})
+
+        async def body():
+            finished = False
+            try:
+                kind, delay = step if isinstance(step, tuple) else ("text", step)
+                await asyncio.sleep(delay)
+                if kind == "error":
+                    yield sse({"error": {"type": "invalid_request_error", "code": "json_validate_failed"}})
+                elif kind == "empty":
+                    yield sse(delta(role="assistant"), "[DONE]")
+                else:
+                    yield sse(delta(content=f"r{i + 1}"),
+                              {"choices": [{"delta": {}}], "x_groq": {"usage": {"completion_tokens": i + 1}}},
+                              "[DONE]")
+                finished = True
+            finally:
+                if not finished:
+                    closed.add(i + 1)
+        return httpx.Response(200, headers={"x-ratelimit-remaining-tokens": str(7000 + i)}, content=body())
+    return handler, seen, closed
 
 
-async def test_a_stalled_request_is_sent_once_more_and_its_reply_used():
-    handler, seen = stalls_then_answers()
-    chat, client = make_chat(handler, first_text_s=0.1)
-    assert chat.slow_retries == 0 and chat.last_slow_retry is False
-    assert await collect(chat) == ["Hi"]
-    assert len(seen) == 2 and seen[0] == seen[1]  # the same request again
-    assert chat.slow_retries == 1 and chat.last_slow_retry is True
-    # Wait counts from the retry, so D-033's network figure stays honest.
+async def test_a_stuck_request_gets_a_second_which_answers():
+    handler, seen, closed = requests(5.0, 0.0)
+    chat, client = make_chat(handler, hedge_s=0.1)
+    assert chat.hedges == 0 and chat.last_hedge is None
+    pieces = []
+    async for piece in chat.stream(MESSAGES):
+        if not pieces:
+            assert closed == {1}   # cancelled before the first piece is used, not at the end
+        pieces.append(piece)
+    assert pieces == ["r2"]
+    assert len(seen) == 2 and seen[0] == seen[1]      # the same request again
+    assert closed == {1}                              # the stuck one is cancelled
+    assert (chat.hedges, chat.hedge_wins, chat.last_hedge) == (1, {"first": 0, "second": 1}, "second")
+    # D-033's figures are the answering request's own
+    assert chat.last_usage == {"completion_tokens": 2} and chat.remaining_tokens == "7001"
     assert chat.last_wait_s is not None and chat.last_wait_s < 0.1
     await client.aclose()
 
 
-async def test_a_fast_reply_is_never_retried():
-    handler, seen = stalls_then_answers(first_delay_s=0.0)
-    chat, client = make_chat(handler, first_text_s=0.1)
-    assert await collect(chat) == ["Hi"]
-    assert len(seen) == 1 and chat.slow_retries == 0 and chat.last_slow_retry is False
+async def test_a_first_request_a_little_late_is_kept_and_used():
+    # The point of D-053: the old retry threw this one away just before it answered.
+    handler, seen, closed = requests(0.15, 0.5)
+    chat, client = make_chat(handler, hedge_s=0.1)
+    async for piece in chat.stream(MESSAGES):
+        assert piece == "r1" and closed == {2}   # the second is cancelled at once
+    assert len(seen) == 2 and closed == {2}
+    assert (chat.hedge_wins, chat.last_hedge) == ({"first": 1, "second": 0}, "first")
+    assert chat.last_usage == {"completion_tokens": 1} and chat.remaining_tokens == "7000"
     await client.aclose()
 
 
-async def test_the_retry_has_no_deadline_of_its_own():
-    # Only one retry: the second request may take longer than the deadline.
-    handler, seen = stalls_then_answers(second_delay_s=0.3)
-    chat, client = make_chat(handler, first_text_s=0.1)
-    assert await collect(chat) == ["Hi"]
-    assert len(seen) == 2 and chat.slow_retries == 1
+async def test_a_fast_reply_sends_no_second_request():
+    handler, seen, closed = requests(0.0)
+    chat, client = make_chat(handler, hedge_s=0.1)
+    assert await collect(chat) == ["r1"]
+    assert len(seen) == 1 and chat.hedges == 0 and chat.last_hedge is None and not closed
     await client.aclose()
 
 
-async def test_a_failed_retry_is_the_usual_error_not_a_third_request():
-    seen = []
+async def test_the_second_request_is_never_hedged_itself():
+    handler, seen, closed = requests(5.0, 0.3)
+    chat, client = make_chat(handler, hedge_s=0.1)
+    assert await collect(chat) == ["r2"]
+    assert len(seen) == 2 and chat.hedges == 1
+    await client.aclose()
 
-    def handler(request):
-        seen.append(1)
-        if len(seen) == 1:
-            return httpx.Response(200, content=slow_sse(5.0, delta(content="Hi"), "[DONE]"))
-        raise httpx.ReadTimeout("no bytes", request=request)
 
-    chat, client = make_chat(handler, first_text_s=0.1)
-    with pytest.raises(LlmError, match="timeout"):
+async def test_a_failed_second_request_leaves_the_first_to_answer():
+    handler, seen, closed = requests(0.3, ("429",))
+    chat, client = make_chat(handler, hedge_s=0.1)
+    assert await collect(chat) == ["r1"]
+    assert len(seen) == 2 and chat.last_hedge == "first"
+    await client.aclose()
+
+
+async def test_a_first_request_failing_after_the_hedge_leaves_the_second():
+    handler, seen, closed = requests(("error", 0.15), 0.3)
+    chat, client = make_chat(handler, hedge_s=0.1)
+    assert await collect(chat) == ["r2"]
+    assert chat.last_hedge == "second"
+    await client.aclose()
+
+
+async def test_both_failing_raise_the_first_requests_error():
+    handler, seen, closed = requests(("error", 0.15), ("429",))
+    chat, client = make_chat(handler, hedge_s=0.1)
+    with pytest.raises(LlmError) as e:
         await collect(chat)
-    assert len(seen) == 2 and chat.slow_retries == 1
+    assert e.value.code == "json_validate_failed"   # the session's plain fallback still applies (D-021)
+    assert len(seen) == 2 and chat.last_hedge == "none" and chat.hedge_wins == {"first": 0, "second": 0}
     await client.aclose()
 
 
-async def test_the_deadline_is_only_for_the_first_text():
-    # A pause after the first text is writing, not queueing: never retried.
+async def test_both_empty_give_an_empty_reply():
+    handler, seen, closed = requests(("empty", 0.15), ("empty", 0.0))
+    chat, client = make_chat(handler, hedge_s=0.1)
+    assert await collect(chat) == []                 # the session asks again itself (D-017)
+    assert len(seen) == 2 and chat.last_hedge == "none"
+    await client.aclose()
+
+
+async def test_an_empty_second_reply_leaves_the_first_to_answer():
+    handler, seen, closed = requests(0.3, ("empty", 0.0))
+    chat, client = make_chat(handler, hedge_s=0.1)
+    assert await collect(chat) == ["r1"]
+    await client.aclose()
+
+
+async def test_an_error_before_the_hedge_time_sends_no_second_request():
+    handler, seen, closed = requests(("429",))
+    chat, client = make_chat(handler, hedge_s=0.1)
+    with pytest.raises(LlmError, match="429"):
+        await collect(chat)
+    assert len(seen) == 1 and chat.hedges == 0
+    await client.aclose()
+
+
+async def test_an_empty_reply_before_the_hedge_time_sends_no_second_request():
+    handler, seen, closed = requests(("empty", 0.0))
+    chat, client = make_chat(handler, hedge_s=0.1)
+    assert await collect(chat) == []
+    assert len(seen) == 1 and chat.hedges == 0
+    await client.aclose()
+
+
+async def test_the_hedge_time_is_only_for_the_first_text():
+    # A pause after the first text is writing, not waiting: never hedged.
     async def pausing_body():
         yield sse(delta(content="Hi"))
         await asyncio.sleep(0.3)
@@ -343,14 +430,14 @@ async def test_the_deadline_is_only_for_the_first_text():
         seen.append(1)
         return httpx.Response(200, content=pausing_body())
 
-    chat, client = make_chat(pausing, first_text_s=0.1)
+    chat, client = make_chat(pausing, hedge_s=0.1)
     assert await collect(chat) == ["Hi", " there"]
-    assert len(seen) == 1 and chat.slow_retries == 0
+    assert len(seen) == 1 and chat.hedges == 0
     await client.aclose()
 
 
 async def test_text_free_chunks_do_not_count_as_the_first_text():
-    # Groq sends a role chunk before any words: the deadline still runs.
+    # Groq sends a role chunk before any words: the hedge time still runs.
     seen = []
 
     def handler(request):
@@ -363,77 +450,83 @@ async def test_text_free_chunks_do_not_count_as_the_first_text():
             return httpx.Response(200, content=body())
         return httpx.Response(200, content=sse(delta(role="assistant"), delta(content="Hi"), "[DONE]"))
 
-    chat, client = make_chat(handler, first_text_s=0.1)
+    chat, client = make_chat(handler, hedge_s=0.1)
     assert await collect(chat) == ["Hi"]
     assert len(seen) == 2
     await client.aclose()
 
 
-async def test_deadline_zero_turns_the_retry_off():
-    handler, seen = stalls_then_answers(first_delay_s=0.3)
-    chat, client = make_chat(handler, first_text_s=0)
-    assert await collect(chat) == ["Hi"]
-    assert len(seen) == 1 and chat.slow_retries == 0
+async def test_hedge_time_zero_turns_it_off():
+    handler, seen, closed = requests(0.3)
+    chat, client = make_chat(handler, hedge_s=0)
+    assert await collect(chat) == ["r1"]
+    assert len(seen) == 1 and chat.hedges == 0
+    assert chat.last_usage == {"completion_tokens": 1} and chat.remaining_tokens == "7000"
     await client.aclose()
 
 
-async def test_an_error_before_the_deadline_is_not_retried():
-    seen = []
-
-    def handler(request):
-        seen.append(1)
-        return httpx.Response(429, headers={"retry-after": "7"})
-
-    chat, client = make_chat(handler, first_text_s=0.1)
-    with pytest.raises(LlmError, match="429"):
-        await collect(chat)
-    assert len(seen) == 1 and chat.slow_retries == 0
-    await client.aclose()
-
-
-async def test_an_empty_reply_before_the_deadline_is_not_retried():
-    # Empty replies have their own retry in the session (D-017).
-    seen = []
-
-    def handler(request):
-        seen.append(1)
-        return httpx.Response(200, content=sse(delta(role="assistant"), "[DONE]"))
-
-    chat, client = make_chat(handler, first_text_s=0.1)
-    assert await collect(chat) == []
-    assert len(seen) == 1 and chat.slow_retries == 0
-    await client.aclose()
-
-
-async def test_last_slow_retry_is_reset_each_request():
-    handler, seen = stalls_then_answers()
-    chat, client = make_chat(handler, first_text_s=0.1)
+async def test_last_hedge_is_reset_each_request():
+    handler, seen, closed = requests(5.0, 0.0)
+    chat, client = make_chat(handler, hedge_s=0.1)
     await collect(chat)
-    assert chat.last_slow_retry is True
-    await collect(chat)  # third request answers at once
-    assert chat.last_slow_retry is False and chat.slow_retries == 1
+    assert chat.last_hedge == "second"
+    await collect(chat)  # the third request answers at once
+    assert chat.last_hedge is None and chat.hedges == 1
     await client.aclose()
 
 
-async def test_a_cancelled_caller_cancels_the_wait_without_a_retry():
-    # A discarded hidden reply (D-015) must not leave a retry behind.
-    handler, seen = stalls_then_answers()
-    chat, client = make_chat(handler, first_text_s=0.2)
+async def test_a_cancelled_caller_before_the_hedge_time_sends_no_second_request():
+    # A discarded hidden reply (D-015) must not leave a request behind.
+    handler, seen, closed = requests(5.0, 0.0)
+    chat, client = make_chat(handler, hedge_s=0.2)
     task = asyncio.create_task(collect(chat))
     await asyncio.sleep(0.05)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     await asyncio.sleep(0.3)
-    assert len(seen) == 1 and chat.slow_retries == 0
+    assert len(seen) == 1 and chat.hedges == 0 and closed == {1}
     await client.aclose()
 
 
-def test_app_passes_the_first_text_deadline(monkeypatch):
+async def test_a_cancelled_caller_after_the_hedge_time_cancels_both():
+    handler, seen, closed = requests(5.0, 5.0)
+    chat, client = make_chat(handler, hedge_s=0.05)
+    task = asyncio.create_task(collect(chat))
+    await asyncio.sleep(0.15)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(seen) == 2 and closed == {1, 2}
+    await client.aclose()
+
+
+def test_app_passes_the_hedge_time(monkeypatch):
     from clinic_voice import app as app_module
     from clinic_voice.config import Settings
 
     monkeypatch.setattr(app_module.app.state, "http", None, raising=False)
     keys = {"groq_api_key": "gq-test-value", "deepgram_api_key": "dg-test-value"}
-    assert app_module.groq_factory(Settings(**keys))._first_text_s == 0.9
-    assert app_module.groq_factory(Settings(**keys, llm_first_text_s=0))._first_text_s == 0
+    assert app_module.groq_factory(Settings(**keys))._hedge_s == 0.7
+    assert app_module.groq_factory(Settings(**keys, llm_hedge_s=0))._hedge_s == 0
+
+
+async def test_when_both_answer_at_once_the_first_sent_is_used():
+    # Both wait for one signal, so their first text arrives together.
+    go, seen, closed = asyncio.Event(), [], set()
+
+    def handler(request):
+        seen.append(1)
+        n = len(seen)
+
+        async def body():
+            await go.wait()
+            yield sse(delta(content=f"r{n}"), "[DONE]")
+        return httpx.Response(200, content=body())
+
+    chat, client = make_chat(handler, hedge_s=0.05)
+    task = asyncio.create_task(collect(chat))
+    await asyncio.sleep(0.15)   # both sent
+    go.set()
+    assert await task == ["r1"] and chat.last_hedge == "first"
+    await client.aclose()

@@ -3469,3 +3469,75 @@ faults (no fallback; code turns counted as model facts) were caught by a
 test waiting forever for a reply; I stopped those test runs. Files
 restored by md5; data/ unchanged. Not yet in a live run (latency needs
 the paid scripted run).
+
+## D-053 Hedge a slow Groq request instead of throwing it away (2027-01-01)
+
+**Problem.** The slowest turns in the last three runs (8 of 80 model
+turns, 1.1-1.9 s from turn end to first text) are the ones where D-035's
+retry fired; they set the p95 (about 2.2 s). The retry cancelled the
+first request at 0.9 s and sent the same one again, so the first
+request's time was lost and the second had to be read and written from
+the start (0.2-1.0 s more). A free probe on 2027-01-01 (25 real-size
+requests, one at a time, never cancelled) found no long stalls: median
+378 ms, 90th percentile 796 ms, slowest 1,017 ms. 2 of 25 took just over
+0.9 s: the retry would have thrown away a reply that was about to come.
+What made the slow ones slow was reading the prompt (up to 460 ms) and
+writing the reply (up to 414 ms), not Groq's queue; when Groq reused a
+stored copy of the prompt (10 of 25) reading took about 15 ms. The probe
+did not reproduce the runs' 1.1-1.9 s turns: in a run, requests overlap
+(hidden replies, cancelled requests) and share the tokens-a-minute cap.
+
+**Decision.** If no text has come by the hedge time, send the same
+request again and keep the first one running; whichever sends text first
+is used and the other is cancelled at once. Nothing has reached the
+caller yet, so the second request is invisible to them.
+- Setting `llm_hedge_s`, default 0.7 s, replaces `llm_first_text_s`
+  (0 turns it off). It sits just under the probe's slowest-tenth (796 ms),
+  so about 1 request in 6 sends a second.
+- The second request has the usual timeout and is never hedged itself.
+- An error or empty reply before the hedge time is final, as before
+  (errors and empty replies have their own handling, D-017/D-021). After
+  it, one request failing leaves the other to answer. If both fail, the
+  first request's error is raised (or an empty reply if neither erred).
+- If both answer at once, the first sent is used.
+- In the Groq client (`GroqChat.stream`), so the session is unchanged and
+  hidden early replies (D-015) get it too; a cancelled caller cancels both.
+- Each request keeps its own figures; the answering one's become the
+  call's (D-033 times, usage, tokens left), so two at once can't mix them.
+- Logged (numbers only): `hedges` and `hedge_wins` (first, second) in the
+  call summary, the eval state and the run report, replacing
+  `slow_retries`.
+
+**Expected effect.** A request a little over the hedge time answers
+itself (about 1.0 s, not about 1.3 s); a truly stuck one gets its second
+request 0.2 s sooner than before. The slow turns should drop by about
+0.3 s or more: p95 about 1.9-2.0 s. Still over 1.2 s. The scripted run's
+hedge_wins will show whether the live tail is slow requests (this fixes
+it) or something about overlapping requests.
+
+**Limits.** About 1 turn in 6 sends a second request (before: about 1 in
+10), so more pressure on the 8K tokens-a-minute cap; a cancelled request
+may still count. D-052 already saves about 18 requests per run.
+
+**Not chosen.** Always sending two requests (doubles token use; would hit
+the 8K-a-minute cap). A lower retry time without keeping the first (throws
+away even more nearly-done replies). A faster model (changes the agent's
+behaviour). A shorter silence wait (splits sentences).
+
+**Checked (free).** 975 tests pass. The old retry tests were rewritten
+for the hedge (19 now): a stuck first request (the second answers, the
+first is cancelled before the second's text is used); a first a little
+late (kept and used, the second cancelled at once); a fast reply (no
+second); the second never hedged; one failing (429 or a mid-stream error)
+leaving the other; both failing (the first's error); both empty; an empty
+second; an error or empty reply before the hedge time (no second); a
+pause after the first text; role-only chunks; 0 turning it off; the flag
+reset per request; a cancelled caller before and after the hedge time;
+both answering at once; the app passing the setting; figures from the
+answering request. Breakage check of 11 faults: 9 caught at first. The
+loser was also closed at the very end, so its missing early cancel went
+unseen: tests now check it is closed before the first piece is used. A
+tie (both answering at once) wasn't covered: the code now stops at the
+first answer, and a new test where both wait for one signal catches it
+(steady over 6 runs; fails 3 of 3 with the fault). So 11 of 11. llm.py
+restored by md5; data/ unchanged. Not yet in a live run.
