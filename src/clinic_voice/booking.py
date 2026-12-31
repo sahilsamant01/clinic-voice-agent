@@ -357,6 +357,13 @@ class BookingState:
             self.name, self.surname_result = joined_name(self.name, surname)
         return self.surname_result
 
+    def owns_answer(self) -> bool:
+        """D-052: code asked this question and decides what comes next (a
+        surname, letters, yes or no to letters, a phone number, yes or no to
+        it): the caller's next turn needs no model reply."""
+        return (self.surname_answered() or self.confirming() or self.spelling_answered()
+                or self.phone_answered() or self.phone_confirming())
+
     def spelling_answered(self) -> bool:
         """D-036: code asked for the spelling and is waiting for it."""
         return self.spell_asked > 0 and self.spelled is None and self.candidate is None

@@ -310,6 +310,7 @@ class CallSession:
         self.empty_retries = 0
         self.groq_times: list[dict] = []  # D-033: per reply, ms only
         self.code_times = 0  # turns where code filled the time the model left blank (D-034)
+        self.code_answers = 0  # D-052: turns answering code's own question, no Groq request
         self.code_dates = 0  # turns where code filled the day the model left blank (D-023)
         self.told_one_per_call = False  # D-025
         self.plain_fallbacks = 0  # JSON replies Groq rejected, asked again in plain text (D-021)
@@ -417,9 +418,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d rate_limits=%d slow_retries=%d stt_behind=%d late_dropped=%d stt_reconnects=%d resent_s=%.1f groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d code_answers=%d rate_limits=%d slow_retries=%d stt_behind=%d late_dropped=%d stt_reconnects=%d resent_s=%.1f groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.rate_limits, self.llm.slow_retries, self.stt_behind, self.late_dropped, self.stt_reconnects, self.resent_s, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
+                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.code_answers, self.rate_limits, self.llm.slow_retries, self.stt_behind, self.late_dropped, self.stt_reconnects, self.resent_s, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -668,6 +669,7 @@ class CallSession:
         be complete (D-013 follow-up)."""
         pause_s = self.detector.pause_started_s
         if (not self.settings.speculative_start or self.ending is not None or self.guess or self.waiting or self.suspect or self.ignored_turns or self.pending_stop
+                or self.booking.owns_answer()   # D-052: code answers this turn; nothing goes to Groq
                 or pause_s is None or not self._covered(pause_s)):
             return
         guess_text = " ".join(self.final_texts).strip()
@@ -717,10 +719,31 @@ class CallSession:
         if task:  # an adopted guess: let it out
             self.reply_task = task
             gate.set()
+        elif self.booking.owns_answer() and self.appointments is not None:
+            self.reply_task = asyncio.create_task(self._code_answer(number, text))
         else:
             self.reply_task = asyncio.create_task(self._reply(number))
 
-    async def _reply(self, number: int, messages=None, gate: asyncio.Event | None = None) -> None:
+    async def _code_answer(self, number: int, text: str) -> None:
+        """D-052: the caller answered code's own question (surname, spelling,
+        letters, phone number): code reads it and speaks its next line at
+        once, with no Groq request. If code has nothing to say, the model
+        answers as usual, but this turn's details stay code's."""
+        self._take_facts(number, Facts(), "code", text)
+        line = self._booking_step(number, Facts(), text)
+        if line is None:
+            log.info("turn %d code answer: nothing to say; model replies", number)
+            await self._reply(number, code_took=True)
+            return
+        self.code_answers += 1
+        log.info("turn %d code answer: no model", number)
+        self._add_reply(number, line)
+        await self._send({"type": "reply_done", "turn": number, "text": line, "by": "code"})
+        self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
+        await self._say(number, line)
+
+    async def _reply(self, number: int, messages=None, gate: asyncio.Event | None = None,
+                     code_took: bool = False) -> None:
         """Stream one reply. With a gate (a guess, D-013) it runs hidden: it
         may read the model's first piece, then waits until adopted before
         doing anything anyone can see. If never adopted it is cancelled."""
@@ -793,10 +816,11 @@ class CallSession:
                     if answer:
                         if gate:
                             await gate.wait()  # a hidden reply decides nothing: it can never book (D-025)
-                        self._take_facts(number, facts, facts_status, caller_text)
+                        if not code_took:   # D-052: code already read this turn
+                            self._take_facts(number, facts, facts_status, caller_text)
+                            if said := self._booking_step(number, facts, caller_text, answer):
+                                answer, by_code = said, True
                         facts_taken = True
-                        if said := self._booking_step(number, facts, caller_text, answer):
-                            answer, by_code = said, True
                         await show(answer)
                 else:
                     # A plain fallback was asked for plain text: not "missing".
@@ -850,7 +874,7 @@ class CallSession:
             self.latency.mark(self.call_id, number, Event.FIRST_SENTENCE)
             await self._say(number, reply)
         self.rate_limits_in_row = 0
-        if not facts_taken:
+        if not facts_taken and not code_took:
             self._drop_unanswered_readback(number)
             self._take_facts(number, facts, facts_status, caller_text)
         self._add_reply(number, reply)  # after: it records what code knows now
@@ -1010,7 +1034,7 @@ class CallSession:
     def _take_facts(self, number: int, facts: Facts, status: str, caller_text: str = "") -> None:
         """Shadow mode (D-021): fill the checklist from the reply's details and
         check the slot against the calendar. Changes nothing the caller hears."""
-        if status != "fallback":  # the rejection was already counted as invalid
+        if status not in ("fallback", "code"):  # rejection already counted; D-052: no model reply
             self.booking.count(status)
         date_by = "model" if facts.date else "none"
         # D-043: the latest reason said up to the call-back line ("cancel...

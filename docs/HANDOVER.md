@@ -275,6 +275,11 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    - (Done, D-051.) call-back days: after the call-back line a closed or
      holiday day is kept for the team (the 29-30 Dec runs lost "Friday",
      New Year's Day). Not yet seen live.
+   - (Done, D-052.) latency step 1: answers to code's own questions
+     (surname, spelling, letters, phone, number) send no Groq request; code
+     speaks at once. Estimate: turns over 1.2 s 19 -> ~11 of 82; p95 not
+     moved. Step 2 (D-053, to plan): Groq queue stalls (hedged request).
+     Needs a paid scripted run to measure.
    D-045: a spelling with 2+ letters of the heard word missing (in
    order, nothing else changed) is asked again once; the second try goes
    to the read-back. The scripted caller now says no to wrong letters

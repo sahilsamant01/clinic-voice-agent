@@ -3401,3 +3401,71 @@ Breakage check 4/4 (each skip removed, the check inverted, the old log
 code), session.py restored by md5, data/ unchanged. Not yet in a live
 run: the scripted cancel and interrupt-greeting calls should now score
 the day when Friday is a holiday.
+
+## D-052 Code answers its own questions without waiting for Groq (2026-12-31)
+
+**Problem.** In the last three runs (82 timed turns), code's own lines
+were as slow as the model's: p50 1,061 ms against 1,022 ms, and 10 of
+the 19 turns over 1.2 s were lines code had already decided. Code
+decides those words, but it spoke only after Groq's whole JSON reply
+arrived (D-021), so every Groq stall (D-035) reached them too. 18 of
+the 30 code lines answered code's own question: a spelling, the letters
+said back, the phone number, the number said back, or (D-050) the
+surname. On those turns code already ignored the model's name or number
+(D-036, D-038, D-046, D-050).
+
+**Decision.** When the caller's turn answers code's own question, Groq
+is not asked:
+- `BookingState.owns_answer()` is true while code waits for a surname,
+  a spelling, a yes or no to letters said back, a phone number, or a yes
+  or no to a number said back.
+- The hidden early reply (D-015) is not started on such a turn.
+- At turn end (`_start_reply`), `_code_answer` runs the usual steps with
+  empty model details: D-040's closed-day check, the D-023 day and D-034
+  time readers on the caller's words, the surname, spelling or phone
+  step, then `_booking_step`. It speaks the line at once, marked by code.
+- If code has nothing to say (seen only when the slot is taken between
+  turns), the model answers as usual, but this turn's details stay
+  code's: they were read once, and the model's are not taken
+  (`_reply(code_took=True)`).
+- Latency is logged as for any turn, with a first-sentence mark and no
+  model first-token mark. The model's facts counts (ok, missing,
+  invalid) are not changed by these turns (status "code" in the log).
+  The call summary has a `code_answers` count.
+Before a read-back's yes (D-025) nothing changes: booking still needs
+the model and code to agree. All other turns are unchanged.
+
+**Expected effect (estimate from the same 82 turns).** p50 1,032 ->
+about 950 ms; turns over 1.2 s 19 -> about 11. p95 does not move (about
+2.2 s): the slowest turns are model turns in Groq's queue (next step).
+About 18 fewer Groq requests per full run, so fewer rate-limit refusals
+like the one that spoiled the 30 December run.
+
+**Trade-off.** On those turns the model doesn't read the caller's words
+as they happen: a detail only the model would catch (an odd way of
+saying "actually, make it 3 pm" mid-spelling) is not taken that turn.
+Code's day and time readers still are, and the model sees the turn in
+its history next time.
+
+**Not chosen.** Speaking code's line as soon as it is known while Groq
+still runs (the request is still spent and its answer thrown away).
+Skipping Groq on read-back answers (booking needs both yeses, D-025).
+
+**Checked (free).** 968 tests pass. 4 new: answers to code's questions
+send no request, are marked by code, keep the latency events and leave
+the facts counts alone, while the read-back's yes still goes to the
+model with code's turns in its history; with hidden replies on, turns 2-3
+start none (turns 1 and 4 still do); a day and time said in a yes to the
+letters are still taken by code and saved with the call-back; when code
+has nothing to say the model answers and the spelling is read once. 12
+older tests had scripted model replies for turns that now send no
+request; those replies were removed (one, about the phone answer, had
+been passing only by the order of its replies). Clinic texts: 44 of 44
+unchanged. Breakage check: 10 faults, 9 caught at first; the hidden-reply
+test then could never start a hidden reply (each later turn counted as
+interrupting the agent, as no page reports playback), so it was given a
+helper that reports playback, and it catches that fault: 10/10. Two
+faults (no fallback; code turns counted as model facts) were caught by a
+test waiting forever for a reply; I stopped those test runs. Files
+restored by md5; data/ unchanged. Not yet in a live run (latency needs
+the paid scripted run).

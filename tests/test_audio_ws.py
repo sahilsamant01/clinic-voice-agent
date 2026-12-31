@@ -2398,10 +2398,8 @@ def test_spelled_surname_replaces_the_heard_one_and_is_booked(client, cal, stt, 
     caplog.set_level(logging.INFO, logger="clinic_voice")
     day, at = _free_slot(cal)
     before = _bookings(cal, day)
+    # D-052: the spelling and the yes to the letters are code's: no model request on turns 2-3
     llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priya Sha", day, at),
-                                        # the model's own go at the letters is not taken
-                                        _reply("Thanks.", "S H A H"),
-                                        _reply("Good.", "Priya Sha"),
                                         _reply("Great.", readback="yes")]}
     vad["probs"] = SPEECH_THEN_QUIET * 4
     stt.kwargs = {"final_on_finalize": ["Priya Sha, that day at that time.", "S h a h.", "Yes.", "Yes please."]}
@@ -2453,9 +2451,7 @@ def test_a_one_word_name_is_spelled_whole(client, cal, stt, vad, llm):
 def test_the_model_repeating_the_heard_name_keeps_the_spelling(client, cal, stt, vad, llm):
     day, at = _free_slot(cal)
     before = _bookings(cal, day)
-    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at),
-                                        _reply("Thanks."),
-                                        _reply("Good.", "Sam Gooyan", day, at),
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at),   # turns 2-3: code (D-052)
                                         _reply("Great.", "Sam Gooyan", day, at, readback="yes")]}
     vad["probs"] = SPEECH_THEN_QUIET * 4
     stt.kwargs = {"final_on_finalize": ["Sam Gooyan.", "N g u y e n.", "Yes.", "Yes."]}
@@ -2469,8 +2465,7 @@ def test_the_model_repeating_the_heard_name_keeps_the_spelling(client, cal, stt,
 @pytest.mark.settings(**D36)
 def test_a_new_name_at_the_read_back_is_spelled_again(client, cal, stt, vad, llm):
     day, at = _free_slot(cal)
-    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at),
-                                        _reply("Thanks."), _reply("Good."),
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Sam Gooyan", day, at),   # turns 2-3: code (D-052)
                                         _reply("Okay.", "Priya Shah", day, at, readback="no")]}
     vad["probs"] = SPEECH_THEN_QUIET * 4
     stt.kwargs = {"final_on_finalize": ["Sam Gooyan.", "N g u y e n.", "Yes.", "No, it's for Priya Shah."]}
@@ -2950,11 +2945,8 @@ def test_li_chen_spells_lee_and_is_booked_as_lee_chen(client, cal, stt, vad, llm
     caplog.set_level(logging.INFO, logger="clinic_voice")
     day, at = _free_slot(cal)
     before = _bookings(cal, day)
-    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Li Chen", day, at),
-                                        _reply("Thanks.", "C H E N"),
-                                        _reply("Thanks.", "L double E"),
-                                        _reply("Good.", "Li Chen"),        # the model repeats what it heard
-                                        _reply("Great.", readback="yes")]}
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Li Chen", day, at),   # turns 2-4: code (D-052)
+                                        _reply("Great.", "Li Chen", readback="yes")]}   # the model repeats what it heard
     vad["probs"] = SPEECH_THEN_QUIET * 5
     stt.kwargs = {"final_on_finalize": ["Li Chen, that day at that time.", "C, H, E, N.", "L e e.",
                                         "Yes.", "Yes please."]}
@@ -3121,8 +3113,8 @@ CB_LINE = "I can't change bookings on this line yet, but the clinic team will ca
 def test_cancel_call_asks_the_name_spells_the_surname_and_saves_it(client, cal, stt, vad, llm, tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="clinic_voice")
     llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Anything else?"),
-                                        _reply("Anything else?", "Sam Gooyan"), _reply("Thanks.", "N G U Y E N"),
-                                        _reply("Thanks.", "Sam Gooyan"), _reply("Goodbye.")]}
+                                        _reply("Anything else?", "Sam Gooyan"),   # turns 4-5: code (D-052)
+                                        _reply("Goodbye.")]}
     vad["probs"] = SPEECH_THEN_QUIET * 6
     stt.kwargs = {"final_on_finalize": ["I need to cancel my appointment.", "It was for Friday at nine.",
                                         "Sam Gooyan.", "N g u y e n.", "Yes.", "No, that's everything."]}
@@ -3170,7 +3162,7 @@ def test_a_name_in_the_call_back_turn_is_spelled_next_turn(client, cal, stt, vad
 
 @pytest.mark.settings(**CB2)
 def test_passed_on_is_said_once(client, cal, stt, vad, llm):
-    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE, "Sam Nguyen"), _reply("Okay."), _reply("Thanks."),
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE, "Sam Nguyen"), _reply("Okay."),   # turn 3: code (D-052)
                                         _reply("Goodbye.")]}
     vad["probs"] = SPEECH_THEN_QUIET * 4
     stt.kwargs = {"final_on_finalize": ["Sam Nguyen, cancel please.", "Friday at nine.", "N g u y e n.", "Bye."]}
@@ -3228,8 +3220,7 @@ from clinic_voice.prompts import SURNAME_LINE  # noqa: E402
 @pytest.mark.settings(**CB2, eval_state_path="EVAL_TMP")
 def test_a_joined_call_back_name_is_split_by_its_surname(client, cal, stt, vad, llm, tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="clinic_voice")
-    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Thanks.", "Priyasha"),
-                                        _reply("Thanks.", "Priyasha Shah"), _reply("Thanks.", "S H A H"),
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Thanks.", "Priyasha"),   # turns 3-4: code (D-052)
                                         _reply("Goodbye.", "Priyasha")]}
     vad["probs"] = SPEECH_THEN_QUIET * 5
     stt.kwargs = {"final_on_finalize": ["I want to move my booking.", "Priyasha. Thanks.", "Shah.",
@@ -3285,10 +3276,7 @@ def test_jordan_spelled_as_jdan_is_asked_again_and_booked_as_jordan(client, cal,
     caplog.set_level(logging.INFO, logger="clinic_voice")
     day, at = _free_slot(cal)
     before = _bookings(cal, day)
-    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Jordan Lee", day, at),
-                                        _reply("Thanks.", "L E E"),
-                                        _reply("Thanks.", "J D A N"),
-                                        _reply("Thanks.", "Jordan Lee"),
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Jordan Lee", day, at),   # turns 2-4: code (D-052)
                                         _reply("Great.", readback="yes")]}
     vad["probs"] = SPEECH_THEN_QUIET * 5
     stt.kwargs = {"final_on_finalize": ["Jordan Lee, that day at that time.", "L. E e.", "J. D. A. N.",
@@ -3425,9 +3413,7 @@ def test_the_phone_is_asked_said_back_and_booked(client, cal, stt, vad, llm, nee
     from clinic_voice.prompts import PHONE_LINE, phone_back_line
     caplog.set_level(logging.INFO)
     day, at = _free_slot(cal)
-    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at),
-                                        _reply_s("Thanks.", at=T(4, 12)),   # the model reads digits as a time: ignored
-                                        _reply_s("Great."),
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at),   # turns 2-3: code (D-052)
                                         _reply_s("Great.", readback="yes")]}
     vad["probs"] = SPEECH_THEN_QUIET * 4
     stt.kwargs = {"final_on_finalize": ["Priya Shah.", "0412 345 678.", "Yes.", "Yes."]}
@@ -3449,7 +3435,7 @@ def test_the_phone_is_asked_said_back_and_booked(client, cal, stt, vad, llm, nee
 def test_after_two_misses_it_books_without_a_phone(client, cal, stt, vad, llm, needs_phone):
     from clinic_voice.prompts import PHONE_AGAIN_LINE, PHONE_LINE
     day, at = _free_slot(cal)
-    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at), _reply_s("Ok."), _reply_s("Ok."),
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at),   # turns 2-3: code (D-052)
                                         _reply_s("Great.", readback="yes")]}
     vad["probs"] = SPEECH_THEN_QUIET * 4
     stt.kwargs = {"final_on_finalize": ["Priya Shah.", "I'm not sure.", "Zero four one.", "Yes."]}
@@ -3464,8 +3450,8 @@ def test_after_two_misses_it_books_without_a_phone(client, cal, stt, vad, llm, n
 def test_a_no_to_the_number_asks_again(client, cal, stt, vad, llm, needs_phone):
     from clinic_voice.prompts import PHONE_AGAIN_LINE, PHONE_LINE, phone_back_line
     day, at = _free_slot(cal)
-    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at), _reply_s("Ok."), _reply_s("Ok."),
-                                        _reply_s("Ok."), _reply_s("Ok."), _reply_s("Great.", readback="yes")]}
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at),   # turns 2-5: code (D-052)
+                                        _reply_s("Great.", readback="yes")]}
     vad["probs"] = SPEECH_THEN_QUIET * 6
     stt.kwargs = {"final_on_finalize": ["Priya Shah.", "0412 345 679.", "No, that's wrong.", "0412 345 678.",
                                         "Yes.", "Yes."]}
@@ -3481,11 +3467,12 @@ def test_nothing_else_is_taken_from_an_answer_to_the_phone_question(client, cal,
     from datetime import time as T
     from clinic_voice.prompts import PHONE_AGAIN_LINE, PHONE_LINE, phone_back_line
     day, at = _free_slot(cal)
-    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at),
-                                        _reply_s("Two it is.", at=T(14, 0)), _reply_s("Ok."), _reply_s("Ok.")]}
+    # D-052: turns 2-4 answer code's phone questions: no model request at all
+    llm["kwargs"] = {"pieces_by_call": [_reply_s("Sure.", "Priya Shah", day, at)]}
     vad["probs"] = SPEECH_THEN_QUIET * 4
     stt.kwargs = {"final_on_finalize": ["Priya Shah.", "Actually, 2 pm.", "0412 345 678.", "Yes."]}
     replies = _turns(client, 4)
+    assert len(llm["made"][0].calls) == 1
     assert [replies[n]["text"] for n in range(1, 5)] == [
         PHONE_LINE, PHONE_AGAIN_LINE, phone_back_line("0412345678"),
         readback_line("Priya Shah", day, at)]   # the time is unchanged; a no at the read-back can change it
@@ -3567,3 +3554,106 @@ def test_before_the_call_back_line_a_holiday_is_still_refused(client, cal, stt, 
     done = _turns(client, 1)
     assert done[1]["text"] == closed_day_line(date(2027, 1, 1), date(2027, 1, 4), "New Year's Day")
     assert "turn 1 day_unbookable=holiday" in caplog.text and "callback_day" not in caplog.text
+
+
+# --- D-052: code answers its own questions without waiting for Groq ---
+
+@pytest.mark.settings(**D36)
+def test_answers_to_codes_questions_send_no_model_request(client, cal, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priya Sha", day, at), _reply("Great.", readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Priya Sha, that day at that time.", "S h a h.", "Yes.", "Yes please."]}
+    done = _turns(client, 4)
+    assert [done[n]["text"] for n in (1, 2, 3, 4)] == [
+        spell_line("Priya Sha"), letters_line("Shah"), readback_line("Priya Shah", day, at), booked_line(day, at)]
+    assert [done[n].get("by") for n in (2, 3)] == ["code", "code"]
+    fake = llm["made"][0]
+    assert len(fake.calls) == 2              # turns 1 and 4: the read-back's yes still needs the model (D-025)
+    users = [m["content"] for m in fake.calls[1] if m["role"] == "user"]
+    assert users[-1] == "Yes please." and "S h a h." in users   # the model sees code's turns in its history
+    for n in (2, 3):
+        assert f"turn {n} code answer: no model" in caplog.text
+        ev = {r["event"] for r in read_latency(tmp_path) if r["turn"] == n}
+        # playback_started comes from the page (none in these tests); audio_sent is ours
+        assert {"speech_end", "turn_end", "stt_final", "first_sentence", "tts_first_byte", "audio_sent"} <= ev
+        assert "llm_first_token" not in ev   # no model on this turn
+    assert "code_answers=2" in caplog.text
+    assert "turn 2 facts code;" in caplog.text and "turn 3 facts code;" in caplog.text
+    assert "'ok': 2, 'missing': 0, 'invalid': 0" in caplog.text   # only the model's two replies counted
+    assert "Priya" not in caplog.text and "S h a h" not in caplog.text
+
+
+def _turns_played(client, n):
+    """Like _turns, but each reply is reported played and finished before
+    the caller speaks again, so no turn is a barge-in (hidden replies,
+    D-015, start only then)."""
+    msgs = []
+    with connect(client) as ws:
+        ws.send_text(START)
+        greeting_heard(ws)
+        for turn in range(1, n + 1):
+            stream_frames(ws, len(SPEECH_THEN_QUIET))
+            msgs += receive_until(ws, lambda m, t=turn: m["type"] == "reply_done" and m["turn"] == t)
+            ws.send_text(json.dumps({"type": "playback_started", "turn": turn}))
+            ws.send_text(json.dumps({"type": "playback_ended", "turn": turn}))
+        assert hang_up(ws) == 1000
+    return {m["turn"]: m for m in msgs if m["type"] == "reply_done"}
+
+
+@pytest.mark.settings(**{**D36, "speculative_start": True})
+def test_no_hidden_reply_starts_on_an_answer_to_codes_question(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priya Sha", day, at), _reply("Great.", readback="yes")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Priya Sha, that day at that time.", "S h a h.", "Yes.", "Yes please."]}
+    done = _turns_played(client, 4)
+    assert done[3]["text"] == readback_line("Priya Shah", day, at) and done[4]["text"] == booked_line(day, at)
+    fake = llm["made"][0]
+    assert len(fake.calls) == 2 and fake.cancelled == 0   # no request behind the caller's back either
+    # turns 1 and 4 start (and use) hidden replies; turns 2-3 start none
+    assert "speculation={'started': 2, 'adopted': 2, 'mismatched': 0, 'resumed': 0}" in caplog.text
+
+
+@pytest.mark.settings(**CB2)
+def test_a_day_and_time_in_an_answer_to_codes_question_are_still_taken(client, cal, stt, vad, llm, monkeypatch, caplog):
+    from datetime import time as T
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    _wed_30(monkeypatch)
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE, "Sam Gooyan"), _reply("Okay.")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Sam Gooyan, I need to cancel.", "One moment.", "N g u y e n.",
+                                        "Yes. It was Friday at nine."]}
+    done = _turns(client, 4)
+    assert done[3]["text"] == letters_line("Nguyen") and done[4]["text"] == PASSED_ON_LINE
+    assert len(llm["made"][0].calls) == 2
+    [cb] = cal.callbacks()
+    assert (cb.name, cb.day, cb.at) == ("Sam Nguyen", date(2027, 1, 1), T(9, 0))   # D-023/D-034 by code; D-051
+    assert "turn 4 facts code; date_by=code; time_by=code" in caplog.text
+
+
+@pytest.mark.settings(**D36)
+def test_when_code_has_nothing_to_say_the_model_answers(client, cal, stt, vad, llm, monkeypatch, caplog):
+    # The slot is taken by someone else between turns: code has no line, so
+    # the model answers; the spelling is still code's, read once.
+    from clinic_voice.appointments import Appointments
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    day, at = _free_slot(cal)
+    real, checks = Appointments.check, []
+
+    def check(self, *a, **k):
+        checks.append(1)
+        return real(self, *a, **k) if len(checks) == 1 else "taken"
+    monkeypatch.setattr(Appointments, "check", check)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Sure.", "Priya Sha", day, at),
+                                        _reply("Sorry, that time has just gone.", "S H A H")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 2
+    stt.kwargs = {"final_on_finalize": ["Priya Sha, that day at that time.", "S h a h."]}
+    done = _turns(client, 2)
+    assert done[2]["text"] == "Sorry, that time has just gone." and "by" not in done[2]
+    assert len(llm["made"][0].calls) == 2
+    assert "turn 2 code answer: nothing to say; model replies" in caplog.text
+    assert caplog.text.count("turn 2 spelled=") == 1 and caplog.text.count("turn 2 facts") == 1
+    assert "code_answers=0" in caplog.text
