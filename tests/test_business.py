@@ -459,8 +459,9 @@ def test_each_business_has_its_own_bookings_file(path, db):
     assert business.bookings_file(Path(path)) == Path(db)
 
 
-def test_the_bookings_path_setting_follows_the_business_unless_set(tmp_path):
+def test_the_bookings_path_setting_follows_the_business_unless_set(tmp_path, monkeypatch):
     from clinic_voice.config import Settings
+    monkeypatch.delenv("BOOKINGS_PATH")   # D-047 sets it for every test; this one checks the default
     keys = {"deepgram_api_key": "dg-test-value", "groq_api_key": "gq-test-value", "_env_file": None}
     assert Settings(**keys).bookings_path == Path("data/bookings.db")   # this process: the clinic
     assert Settings(**keys, bookings_path=tmp_path / "mine.db").bookings_path == tmp_path / "mine.db"
@@ -550,7 +551,8 @@ print(json.dumps({"ok": ok, "salon_db": db.exists(), "clinic_db": Path("data/boo
 def test_the_server_starts_as_the_salon(tmp_path):
     import json
     root = Path(__file__).resolve().parents[1]
-    clean = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")} | {
+    # BOOKINGS_PATH left out (D-047 sets it): this test checks the salon's own default.
+    clean = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY") and k != "BOOKINGS_PATH"} | {
         "BUSINESS_FILE": str(SALON_FILE), "DEEPGRAM_API_KEY": "dg-test-value", "GROQ_API_KEY": "gq-test-value",
         "VAD_MODEL_PATH": str(root / "models" / "silero_vad.onnx")}
     r = subprocess.run([sys.executable, "-c", SERVER], env=clean, capture_output=True, text=True,

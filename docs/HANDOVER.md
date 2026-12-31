@@ -317,7 +317,8 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    paid salon rerun (~4 cents, ask first; not on a Thursday or Saturday),
    then commit step 4.
    Open choices for step 3: salon asks for a phone, clinic not
-   (suggested). FOLLOW-UP: the test run opens the real data/bookings.db.
+   (suggested). FIXED (D-047): tests get their own bookings file and
+   latency log, and opening data/ in a test fails it.
    name_conf from the runs: compare it with
    name right/wrong to decide on a spell-it step (free) or keyterms (paid).
 5. Live checks of items 3 and 4 above (~2 cents).

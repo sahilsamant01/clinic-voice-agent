@@ -3127,3 +3127,46 @@ check 7/7 (service ignored, service never looked up, runner keeps demo
 bookings, weekday not skipped, weekday compared by case, setting
 ignored, default flipped), files restored by md5. A valid salon run
 still needs a paid rerun (~4 cents), not on a Thursday or Saturday.
+
+## D-047 Tests never touch the real bookings (2026-12-31)
+
+**Problem.** One test, the health check in tests/test_app.py, started the
+app without saying where bookings go. The app then used its normal
+default, the real data/bookings.db, and also opened the real
+logs/latency.jsonl to add to it. It wrote nothing: the 10 demo rows and
+the file's checksum were unchanged after a full run, because demo seeding
+does nothing once bookings exist. But on a fresh clone it would have
+created data/bookings.db and seeded it, and any later test that starts
+the app and books a slot would write into the real calendar, where
+callers' names and phone numbers are kept (data/ is git-ignored for that
+reason).
+
+**How it was found.** A pytest plugin wrapped `sqlite3.connect` and noted
+the running test whenever a file under data/ was opened. Over all 907
+tests: one hit. The child-process tests in test_business.py already run
+in temp folders.
+
+**Decision.**
+1. A new tests/conftest.py with a fixture that runs for every test:
+   `BOOKINGS_PATH` and `LATENCY_LOG_PATH` point into that test's temp
+   folder, and the cached settings are cleared before and after. A test
+   that sets its own paths still wins (its setenv runs after this one).
+2. An alarm in the same file: `sqlite3.connect` on a path inside the
+   project's data/, relative or absolute, fails the test with a clear
+   message. It fires before connecting, so nothing is created there.
+
+Two tests check the default path itself, so they now leave
+`BOOKINGS_PATH` out on purpose: the "follows the business" test, and the
+salon server test (a child process, run in its own temp folder).
+
+**Not chosen.** Fixing only the health test: quicker, but leaves the trap
+for the next test that starts the app. Changing the app's default path:
+the real server needs data/bookings.db; the fix belongs in the tests.
+
+**Checked.** 909 tests pass (2 new: the alarm, and each test gets its own
+files; 2 edited as above). data/bookings.db: same md5
+(ce3e192a...) and modified time (30 Dec 14:15) before and after;
+logs/latency.jsonl modified time unchanged (21 Dec). Breakage check 5/5:
+shared bookings path off, shared latency path off, alarm off, relative
+paths slipping past the alarm, cache not cleared; conftest restored by
+md5.

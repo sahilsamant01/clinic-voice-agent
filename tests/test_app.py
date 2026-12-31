@@ -61,3 +61,25 @@ def test_demo_bookings_can_be_turned_off(fake_keys, tmp_path, monkeypatch):
         count = Appointments(db)._db.execute("SELECT COUNT(*) FROM bookings").fetchone()[0]
         assert (count > 0) == seeded, (flag, count)
     get_settings.cache_clear()
+
+
+def test_a_test_cannot_open_the_real_bookings_folder(tmp_path):
+    # D-047: the alarm fires before connecting, so nothing is created there.
+    import sqlite3
+    from pathlib import Path
+    data = Path(__file__).resolve().parents[1] / "data"
+    with pytest.raises(RuntimeError, match="real bookings folder"):
+        sqlite3.connect(data / "never.db")
+    with pytest.raises(RuntimeError, match="real bookings folder"):
+        sqlite3.connect("data/never.db")   # a relative path, as the app's default is
+    assert not (data / "never.db").exists()
+    sqlite3.connect(tmp_path / "fine.db").close()   # anywhere else is fine
+    sqlite3.connect(":memory:").close()
+
+
+def test_each_test_gets_its_own_files(fake_keys, tmp_path):
+    # D-047: the app's settings point into this test's temp folder.
+    from clinic_voice.config import get_settings
+    s = get_settings()
+    assert s.bookings_path == tmp_path / "bookings.db"
+    assert s.latency_log_path == tmp_path / "latency.jsonl"
