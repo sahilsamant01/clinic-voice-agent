@@ -268,8 +268,10 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
      free times: "Can I come in today?" now gets the time asked 10/10;
    - (Done, D-045, below.) D-042 spelling could damage a well-heard name
      ("Jordan" -> "Jdan"); the scripted caller always said yes;
-   - call-back names: Deepgram drops a first letter ("Sam Guyen") and
-     joins two words ("Priyashah").
+   - (Done, D-045 and D-050.) call-back names: a dropped first letter is
+     spelled again (D-045); a name heard as one word ("Priyasha") gets
+     "And what's your surname?" and is split or joined (D-050). Live run
+     of D-050 still to do (paid, ask first).
    D-045: a spelling with 2+ letters of the heard word missing (in
    order, nothing else changed) is asked again once; the second try goes
    to the read-back. The scripted caller now says no to wrong letters

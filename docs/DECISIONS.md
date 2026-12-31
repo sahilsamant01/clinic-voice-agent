@@ -3294,3 +3294,71 @@ the model's date wins whenever it gives one.
   check now removes any file a fault leaves there; none was). A seventh
   fault (curly apostrophes not straightened) was missed because it can't
   matter: no booking word has an apostrophe. That step was removed.
+
+## D-050 A call-back name heard as one word gets a surname question (2026-12-31)
+
+**Problem.** In two scripted runs the caller said "Priya Shah" and
+Deepgram heard "Priyasha", one word, at 0.94 confidence. Code took it as
+a one-word name and asked "spell your name"; the caller spelled the whole
+thing (P, R, I, Y, A, S, H, A, H), and nothing in the letters shows where
+one word ends. The call-back was saved as "Priyashah", and the team
+calls back from that name (D-043). The other call-back name problem, a
+dropped first letter ("Gooyan" for Nguyen), is already handled by D-045:
+in the D-046 run the honest no led to a second spelling and "Sam Nguyen"
+was saved.
+
+**Decision.** Only in the call-back step (D-043), after the name is
+given and before any spelling:
+1. A one-word name gets one question from code: "And what's your
+   surname?" (`SURNAME_LINE`).
+2. Code reads the answer from the caller's own words
+   (`surname_from_words`): leading fillers and lead-ins ("um", "it's",
+   "my surname is") and endings ("thanks", "please") are dropped; one or
+   two words of letters remain (apostrophe or hyphen allowed), in
+   Deepgram's capitals. "just", "only", "no", "that's it", "don't have
+   one", and question words ("sorry", "pardon", "what") mean no surname
+   or no answer: the name stays as heard, and it is not asked again.
+3. `joined_name`: if the heard word ends with the start of the surname,
+   by at least 3 letters with at least 2 left, it is split there
+   ("Priyasha" + "Shah" -> "Priya Shah"); otherwise the surname is added
+   ("Chris" + "Taylor"). The whole name said again ("Priya Shah") takes
+   its last word(s) as the surname.
+4. The heard one-word name joins the names code treats as stale
+   (D-042), so the model repeating "Priyasha" later doesn't restart the
+   spelling.
+5. Then call-back spelling as before: the surname only (D-043 turns
+   first-name spelling off in call-backs; the team finds a booking by
+   surname and day).
+
+Two changes from the draft, found while writing: the overlap must be 3
+letters, not 2 ("Anna" + "Nash" would have split into "An Nash"); and
+since call-backs spell the surname only, the split alone decides the
+first name, so the eval needs one new line, not two.
+
+**Not chosen.** "Spell your surname" straight away for a one-word name
+(confuses callers who gave their only name). Deepgram keyterms (cost,
+and no help with new names). The booking flow (its read-back lets the
+caller correct the name, and short answers like "Chris" stay as they
+are).
+
+**Known gap.** A first name that happens to end with the start of the
+surname by 3 or more letters is split wrongly: "Jonas" + "Nash" -> "Jo
+Nash" (the surname is right; the team still finds the booking by
+surname and day). Rare.
+
+**Logs:** codes only: "surname asked", "surname=split|added|none".
+
+**Eval.** interrupt-greeting answers "Shah." when the agent says "what's
+your surname". Audio made with macOS `say` (free, offline; the plan
+wrongly said Deepgram Aura). One `say` run hung on its first clip for
+about 18 minutes and was stopped; run again, all 9 changed clips were
+made in seconds.
+
+**Checked (free).** 961 tests pass (31 new: 17 surname answers, 7
+joins, the state's asked-once rules, 3 calls (a joined name split and
+saved as "Priya Shah" with the model's "Priyasha" ignored, "Just Chris"
+kept, a one-word booking name not asked), the line's wording, and the
+scripted cue). Clinic texts: 43 of 43 unchanged; only SURNAME_LINE
+added. Breakage check 11/11 (one missed at first: without the question
+words, "Pardon?" would be a surname; a test was added), files restored
+by md5, data/ unchanged. A live run is still to do (paid, ask first).

@@ -681,3 +681,63 @@ def test_the_note_asks_for_the_time_after_today(tmp_path):
     n = clinic_note(BookingState(service="long consultation"), "Can I come in today?", THU, DAYS14,
                     Appointments(tmp_path / "c.db"), late)
     assert "- The clinic has closed for today;" in n and n.endswith("- Ask next for: the day.")
+
+
+# --- D-050: a call-back name heard as one word gets a surname question ---
+
+from clinic_voice.booking import joined_name, surname_from_words  # noqa: E402
+
+
+@pytest.mark.parametrize("text, want", [
+    ("Shah.", "Shah"),
+    ("It's Shah, thanks.", "Shah"),
+    ("My surname is O'Brien.", "O'Brien"),     # the caller's own capitals
+    ("um, Shah?", "Shah"),
+    ("Yeah, it\u2019s Nguyen.", "Nguyen"),
+    ("Van Dyke", "Van Dyke"),
+    ("Priya Shah.", "Priya Shah"),             # the whole name again: joined_name takes the surname
+    ("Just Chris.", None),
+    ("That's it.", None),
+    ("No.", None),
+    ("I don't have one.", None),
+    ("Sorry, what?", None),
+    ("Pardon?", None),                         # one word, but a question, not a surname
+    ("What?", None),
+    ("Shah Shah Shah", None),                  # over two words: unclear
+    ("4 5 6", None),
+    ("", None),
+])
+def test_surname_from_words(text, want):
+    assert surname_from_words(text) == want
+
+
+@pytest.mark.parametrize("heard, surname, want", [
+    ("Priyasha", "Shah", ("Priya Shah", "split")),     # Deepgram ran the words together
+    ("Priyashah", "Shah", ("Priya Shah", "split")),
+    ("Priyasha", "Priya Shah", ("Priya Shah", "split")),
+    ("Chris", "Taylor", ("Chris Taylor", "added")),
+    ("Anna", "Nash", ("Anna Nash", "added")),          # "na": under 3 letters, not split
+    ("Jo", "Jones", ("Jo Jones", "added")),            # a 2-letter name keeps both letters
+    ("Chris", "Van Dyke", ("Chris Van Dyke", "added")),
+])
+def test_joined_name(heard, surname, want):
+    assert joined_name(heard, surname) == want
+
+
+def test_the_surname_is_asked_once_for_one_word_only():
+    b = BookingState(name="Priyasha", spell_first=False)
+    assert b.needs_surname()
+    b.surname_asked = True
+    assert not b.needs_surname() and b.surname_answered()
+    assert b.take_surname("Shah.") == "split" and b.name == "Priya Shah"
+    assert not b.surname_answered() and not b.needs_surname()
+    assert "priyasha" in b.names_heard
+    assert not BookingState(name="Sam Gooyan").needs_surname()               # two words
+    assert not BookingState(name="Priyasha", spell_asked=1).needs_surname()  # spelling already under way
+    assert not BookingState().needs_surname()                                # no name yet
+
+
+def test_no_surname_keeps_the_name():
+    b = BookingState(name="Chris", surname_asked=True)
+    assert b.take_surname("Just Chris.") == "none" and b.name == "Chris"
+    assert not b.surname_answered()

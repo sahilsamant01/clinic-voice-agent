@@ -228,6 +228,47 @@ def letters_dropped(heard: str, letters: str) -> bool:
     return in_order and len(h) - len(letters) >= MIN_DROPPED
 
 
+_NO_SURNAME = re.compile(r"\b(just|only|no|none|nope|don't|do not|haven't|that's it|that's all"
+                         r"|sorry|pardon|what|why|huh|again)\b")   # no surname, or not an answer
+_SURNAME_LEAD = re.compile(r"^(?:(?:um|uh|er|oh|yeah|yes|sure|okay)[,.\s]+)*"
+                           r"(?:(?:it's|it is|my surname is|my last name is|surname is|the surname is|last name is)\s+)?",
+                           re.IGNORECASE)
+_SURNAME_END = re.compile(r"[\s,]+(thanks|thank you|please)$", re.IGNORECASE)
+_NAME_WORD = re.compile(r"[a-z][a-z'-]*", re.IGNORECASE)
+MIN_OVERLAP = 3   # "Anna" + "Nash" overlaps by "na": too short to split on
+
+
+def surname_from_words(text: str) -> str | None:
+    """D-050: the surname in the caller's answer, or None: no surname
+    ("just Chris", "that's it", "no") or anything unclear. One or two words
+    of letters (apostrophe or hyphen allowed, as in O'Brien), in the
+    caller's own capitals (Deepgram's), with the first letter made capital."""
+    t = text.replace("\u2019", "'").strip()
+    if _NO_SURNAME.search(t.lower()):
+        return None
+    t = _SURNAME_LEAD.sub("", t.strip(" .!?")).strip(" .,!?")
+    t = _SURNAME_END.sub("", t).strip(" .,!?")
+    words = t.split()
+    if not 1 <= len(words) <= 2 or not all(_NAME_WORD.fullmatch(w) for w in words):
+        return None
+    return " ".join(w[:1].upper() + w[1:] for w in words)
+
+
+def joined_name(heard: str, surname: str) -> tuple[str, str]:
+    """D-050: the heard one-word name with the surname. If the word already
+    ends with the start of the surname (Deepgram ran two words together:
+    "Priyasha" + "Shah"), it is split there; otherwise the surname is added
+    ("Chris" + "Taylor"). Returns (name, "split" or "added")."""
+    first, *rest = surname.split()
+    if rest and heard.lower().startswith(first.lower()):
+        surname = " ".join(rest)   # the whole name said again: "Priya Shah"
+    w, s = heard.lower(), surname.lower().replace(" ", "")
+    for k in range(min(len(s), len(w) - 2), MIN_OVERLAP - 1, -1):
+        if w.endswith(s[:k]):
+            return f"{heard[:-k]} {surname}", "split"
+    return f"{heard} {surname}", "added"
+
+
 def spelled_name(name: str, letters: str, word: int = -1) -> str:
     """D-036: the name with its last word (D-042: or the first, word=0) as
     the caller spelled it. The same letters keep the heard word (and its
@@ -268,6 +309,9 @@ class BookingState:
     phone_asked: int = 0              # times code asked for it
     phone_candidate: str | None = None   # digits said back, waiting for a yes
     phone_result: str | None = None   # None (not yet), "given" or "missing" (gave up)
+    # D-050: a call-back name heard as one word gets one surname question
+    surname_asked: bool = False
+    surname_result: str | None = None   # None (not yet), "split", "added" or "none"
 
     def merge(self, f: Facts) -> None:
         """Latest wins; a field the line left out (null) keeps what we have."""
@@ -291,6 +335,27 @@ class BookingState:
         D-042: any earlier version, as two words may each have been changed."""
         return ("yes" in (self.spelled, self.surname_spelled)
                 and name.casefold() in self.names_heard)
+
+    def needs_surname(self) -> bool:
+        """D-050: one word heard, nothing spelled yet, not asked before."""
+        return (not self.surname_asked and self.name is not None and len(self.name.split()) == 1
+                and self.spell_asked == 0 and self.spelled is None and self.candidate is None)
+
+    def surname_answered(self) -> bool:
+        """D-050: code asked for the surname and is waiting for it."""
+        return self.surname_asked and self.surname_result is None
+
+    def take_surname(self, caller_text: str) -> str:
+        """D-050: join the caller's surname to the heard name. Returns
+        "split", "added" or "none" (no surname given, or unclear: the name
+        stays as heard; not asked again)."""
+        surname = surname_from_words(caller_text)
+        if surname is None or self.name is None:
+            self.surname_result = "none"
+        else:
+            self.names_heard.add(self.name.casefold())   # the model repeating "Priyasha" is stale (D-042)
+            self.name, self.surname_result = joined_name(self.name, surname)
+        return self.surname_result
 
     def spelling_answered(self) -> bool:
         """D-036: code asked for the spelling and is waiting for it."""

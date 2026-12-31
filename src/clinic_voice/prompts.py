@@ -133,6 +133,8 @@ ONE_PER_CALL = "I can book one appointment per call. For another one, please cal
 
 # D-043: after the call-back line, so the team can find the booking.
 CALLBACK_NAME_LINE = "So the team can find your booking, could I have your name?"
+# D-050: a call-back name heard as one word ("Priyasha" for Priya Shah).
+SURNAME_LINE = "And what's your surname?"
 # D-046 step 3: code asks for the phone number and says it back.
 PHONE_LINE = "And what's the best phone number to reach you on?"
 PHONE_AGAIN_LINE = "Sorry, could you say the number again, one digit at a time?"

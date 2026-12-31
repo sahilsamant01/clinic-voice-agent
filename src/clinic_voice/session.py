@@ -68,7 +68,7 @@ from clinic_voice.facts import Facts, plain_messages, read_reply
 from clinic_voice.phone import phone_from_words
 from clinic_voice.notes import clinic_note
 from clinic_voice.prompts import (
-    ASK_AGAIN, BUSY_GOODBYE, CALLBACK_NAME_LINE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, MISSED_AGAIN_LINE,
+    ASK_AGAIN, BUSY_GOODBYE, CALLBACK_NAME_LINE, SURNAME_LINE, CANT_BOOK, FALLBACK_REPLY, GO_AHEAD, GREETING, JUST_TAKEN, MISSED_AGAIN_LINE,
     MISSED_LINE, ONE_PER_CALL, PASSED_ON_LINE, PHONE_AGAIN_LINE, PHONE_LINE, phone_back_line,
     RATE_LIMITED_REPLY, SYSTEM_PROMPT, booked_line, closed_day_line, letters_line, readback_line, spell_line, system_prompt,
 )
@@ -968,6 +968,11 @@ class CallSession:
             self.callback_name_asked = True
             log.info("turn %d callback name asked", number)
             return CALLBACK_NAME_LINE
+        if b.needs_surname():
+            # D-050: one word may be two run together; ask before spelling.
+            b.surname_asked = True
+            log.info("turn %d surname asked", number)
+            return SURNAME_LINE
         if spell and b.spelled is None:
             b.spell_asked += 1
             log.info("turn %d spelling asked (%d)", number, b.spell_asked)
@@ -1053,7 +1058,12 @@ class CallSession:
             if at := time_from_words(caller_text, time_asked(self.booking)):
                 facts, time_by = replaced(facts, time=at), "code"
                 self.code_times += 1
-        if self.booking.confirming():
+        if self.booking.surname_answered():
+            # D-050: this turn answers our surname question; code owns the name.
+            facts = replaced(facts, name=None)
+            result = self.booking.take_surname(caller_text)
+            log.info("turn %d surname=%s", number, result)
+        elif self.booking.confirming():
             # D-038: the answer to the letters said back; code owns the name.
             facts = replaced(facts, name=None)
             part = "first name " if self.booking.spell_word == 0 else ""   # D-042

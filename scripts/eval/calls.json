@@ -53,6 +53,7 @@
       {"say": "Wait, no, I mean Friday.", "interrupt_after_ms": 700},
       {"say": "Morning is best."},
       {"say": "Priya Shah. Thanks."},
+      {"say": "Shah.", "only_if_agent_said": "what's your surname"},
       {"say": "S, H, A, H.", "only_if_agent_said": "spell your surname"},
       {"say": "P, R, I, Y, A, S, H, A, H.", "only_if_agent_said": "spell your name"},
       {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": ["shah", "priyashah"], "else_say": "No, that's not right."},

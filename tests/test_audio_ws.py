@@ -3219,6 +3219,63 @@ def test_call_back_line_wording():
     assert PASSED_ON_LINE == "Thanks, I've passed that on. The clinic team will call you back."
 
 
+
+# --- D-050: a call-back name heard as one word gets a surname question ---
+
+from clinic_voice.prompts import SURNAME_LINE  # noqa: E402
+
+
+@pytest.mark.settings(**CB2, eval_state_path="EVAL_TMP")
+def test_a_joined_call_back_name_is_split_by_its_surname(client, cal, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Thanks.", "Priyasha"),
+                                        _reply("Thanks.", "Priyasha Shah"), _reply("Thanks.", "S H A H"),
+                                        _reply("Goodbye.", "Priyasha")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 5
+    stt.kwargs = {"final_on_finalize": ["I want to move my booking.", "Priyasha. Thanks.", "Shah.",
+                                        "S. H. A. H.", "Bye."]}
+    done = _turns(client, 5)
+    assert done[2]["text"] == SURNAME_LINE and done[2]["by"] == "code"
+    assert done[3]["text"] == spell_line("Priya Shah") and "surname" in done[3]["text"]
+    assert done[4]["text"] == PASSED_ON_LINE                 # S H A H matches: nothing said back
+    assert done[5]["text"] == "Goodbye." and done[5].get("by") != "code"
+    [cb] = cal.callbacks()
+    assert (cb.reason, cb.name, cb.spelled) == ("move", "Priya Shah", "yes")   # the model's "Priyasha" was stale
+    assert "turn 2 surname asked" in caplog.text and "turn 3 surname=split" in caplog.text
+    assert "Priya" not in caplog.text and "Shah" not in caplog.text
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["callback_saved"]["name"] == "Priya Shah"
+
+
+@pytest.mark.settings(**CB2)
+def test_no_surname_keeps_the_one_word_name(client, cal, stt, vad, llm, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Thanks.", "Chris"), _reply("Okay."),
+                                        _reply("Thanks.", "C H R I S")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 4
+    stt.kwargs = {"final_on_finalize": ["Cancel please.", "Chris.", "Just Chris.", "C. H. R. I. S."]}
+    done = _turns(client, 4)
+    assert done[2]["text"] == SURNAME_LINE
+    assert done[3]["text"] == spell_line("Chris") and "spell your name" in done[3]["text"]
+    assert done[4]["text"] == PASSED_ON_LINE
+    assert caplog.text.count("surname asked") == 1 and "turn 3 surname=none" in caplog.text
+    assert [c.name for c in cal.callbacks()] == ["Chris"]
+
+
+@pytest.mark.settings(**CB2)
+def test_a_one_word_name_in_a_booking_gets_no_surname_question(client, cal, stt, vad, llm):
+    # D-050 is for call-backs only: a booking's read-back lets the caller correct the name.
+    llm["kwargs"] = {"pieces_by_call": [_reply("Thanks.", "Chris")]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["Chris."]}
+    done = _turns(client, 1)
+    assert done[1]["text"] != SURNAME_LINE
+
+
+def test_surname_line_wording():
+    assert SURNAME_LINE == "And what's your surname?"
+
+
 # --- D-045: a spelling with letters missing is asked again ---
 
 @pytest.mark.settings(llm_json_reply=True, speculative_start=False, max_recording_seconds=10,   # five turns
@@ -3441,3 +3498,15 @@ def test_the_clinic_never_asks_for_a_phone(client, cal, stt, vad, llm):
     vad["probs"] = SPEECH_THEN_QUIET
     stt.kwargs = {"final_on_finalize": ["Priya Shah."]}
     assert _turns(client, 1)[1]["text"] == readback_line("Priya Shah", day, at)
+
+
+def test_scripted_surname_cue_matches_only_the_surname_question():
+    # D-050: the cue answers code's surname question, never a spelling question.
+    import pathlib
+    calls = json.loads((pathlib.Path(__file__).parents[1] / "scripts/eval/calls.json").read_text())["calls"]
+    [c] = [c for c in calls if c["name"] == "interrupt-greeting"]
+    cue = "what's your surname"
+    assert any(t.get("only_if_agent_said") == cue for t in c["turns"])
+    assert cue in SURNAME_LINE.lower()
+    assert all(cue not in line.lower() for line in (spell_line("Priya Shah"), spell_line("Priyasha"),
+                                                    spell_line("Priya Shah", again=True)))
