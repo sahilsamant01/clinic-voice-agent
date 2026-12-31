@@ -1,5 +1,7 @@
 import pathlib
 import sys
+
+import pytest
 from datetime import date
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts/eval"))
@@ -479,3 +481,46 @@ def test_the_runner_starts_the_server_with_an_empty_calendar(tmp_path):
     env = server_env(tmp_path / "run.jsonl")
     assert env["DEMO_BOOKINGS"] == "false"
     assert env["BOOKINGS_PATH"] == str(tmp_path / "run.bookings.db")
+
+
+# --- the runner: a call the server ends early (busy, D-022) ---
+
+def _runner():
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import run_eval
+    return run_eval
+
+
+def test_only_a_busy_server_stops_the_run():
+    run_eval = _runner()
+    assert run_eval.stops_the_run("service busy")
+    assert not run_eval.stops_the_run(None) and not run_eval.stops_the_run("closed")
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_a_call_the_server_ends_as_busy_is_reported_not_a_crash(monkeypatch):
+    # 2027-01-01: Groq's daily limit ran out mid-run, the server said its busy
+    # goodbye and closed, and the runner crashed sending "stop" to it.
+    import websockets
+    run_eval = _runner()
+
+    async def busy_server(ws):
+        await ws.recv()                                   # the "start" message
+        await ws.send('{"type": "turn", "turn": 1, "text": "hello"}')
+        await ws.close(1000, "service busy")
+
+    async with websockets.serve(busy_server, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(run_eval, "URL", f"ws://127.0.0.1:{port}/ws/audio")
+        monkeypatch.setattr(run_eval, "frames_of", lambda path: [bytes(run_eval.FRAME_BYTES)] * 5)
+        monkeypatch.setattr(run_eval, "WAIT_S", 1.0)
+        spec = {"name": "made-up", "voice": "Karen", "turns": [{"say": "One."}, {"say": "Two."}, {"say": "Three."}]}
+        lines, reads, numbers, ended = await run_eval.run_call(spec, 0.0)
+    assert ended == "service busy"
+    assert len(lines) <= 1        # nothing more is said once the server has gone
+    assert run_eval.stops_the_run(ended)

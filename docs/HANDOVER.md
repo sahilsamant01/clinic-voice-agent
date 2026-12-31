@@ -287,6 +287,18 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
      stalls. Expected p95 ~1.9-2.0 s: still over 1.2 s. Next: one paid
      scripted run (~14 cents, ask first) to measure D-052 + D-053, then
      choose a bigger lever (silence wait, model, or a spoken filler).
+   - Run 2027-01-01 (logs/eval-d053.out, partial): 4 of 6 clinic calls,
+     all right; D-050 surname worked live; stopped at off-topic when
+     Groq's daily requests ran out, and run_eval.py crashed sending
+     "stop" on the closed socket. FIXED (same day): a call the server
+     ends is reported ("the server ended the call early: service busy"),
+     not a crash; a busy ending stops the run, still prints the report
+     for the calls done, skips other businesses and exits 2. 977 tests;
+     breakage 3/3. p95 1,239 ms over 40 turns
+     (was 2,235); 4 turns over 1.2 s; Groq had no stalls that night.
+     Still to do: rerun off-topic, short-answers and the salon calls
+     when Groq's quota is back (the 10:00 salon rerun will likely find
+     no quota).
    D-045: a spelling with 2+ letters of the heard word missing (in
    order, nothing else changed) is asked again once; the second try goes
    to the read-back. The scripted caller now says no to wrong letters

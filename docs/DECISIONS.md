@@ -3541,3 +3541,26 @@ tie (both answering at once) wasn't covered: the code now stops at the
 first answer, and a new test where both wait for one signal catches it
 (steady over 6 runs; fails 3 of 3 with the fault). So 11 of 11. llm.py
 restored by md5; data/ unchanged. Not yet in a live run.
+
+**Scripted run 2027-01-01 (logs/eval-d053.out, D-050 to D-053; partial).**
+The run stopped at call 5 of 6 clinic calls (off-topic): Groq's 100
+requests a day ran out (429, retry after 864 s; the free probe had used
+26 of them that evening), the server ended the call ("service busy"), and
+the runner then crashed sending "stop" on the closed connection (a runner
+bug, to fix). Salon calls not run. Results from the 4 finished calls:
+- All 4 right (book-simple and change-mind booked; cancel and
+  interrupt-greeting call-backs saved with name, reason and day).
+- D-050 live: "Priyasha" then "Sha" became Priya Shah, spelled and
+  confirmed. D-051 live: both call-backs saved Friday 8 January (not a
+  holiday this time, so D-051's own case wasn't hit). D-038/D-045:
+  two wrong spellings ("ee", "dan", "guyen") were said back, refused,
+  and fixed on the next try.
+- Latency over 40 timed turns: p50 890 ms (last run 1,032), p95 1,239 ms
+  (last run 2,235), slowest 1,480 ms; 4 turns over 1.2 s (last run 19 of
+  82). 16 turns were answered by code alone (D-052). Groq was fast this
+  time: model turns' first text p50 164 ms after turn end, slowest
+  696 ms; one second request fired (D-053) and the first request won.
+  The 5 turns over 1.1 s were all model turns: ~520 ms silence wait +
+  310-700 ms Groq + ~260 ms speech start.
+- So: much better, close to the 1.2 s target, but a small sample (4
+  calls) on a night Groq didn't stall; D-053's case was barely tested.

@@ -162,6 +162,8 @@ async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str, str]]:
         last = 0  # the greeting is turn 0
         spoken = 0
         for n, line in enumerate(spec["turns"], start=1):
+            if call.closed:
+                break   # the server ended the call (busy, D-022): no one to speak to
             cut_ms = line.get("interrupt_after_ms")
             if cue := line.get("only_if_agent_said"):
                 # D-042: a line said only when the agent's last reply asks for it
@@ -191,15 +193,25 @@ async def run_call(spec: dict, gap_s: float) -> list[tuple[str, str, str]]:
             last = call.latest_turn()
             spoken += 1
             results.append((say, call.heard.get(last, ""), last))
-        await call.finished(last)
-        await ws.send(json.dumps({"type": "stop"}))
+        ended = None
+        if call.closed:
+            ended = ws.close_reason or "closed"
+        else:
+            await call.finished(last)
+            try:
+                await ws.send(json.dumps({"type": "stop"}))
+            except websockets.exceptions.ConnectionClosed:
+                ended = ws.close_reason or "closed"   # it ended while the last answer played
+        if ended:
+            for t in tasks:
+                t.cancel()
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10)
         extra = len(call.heard) - spoken
         if extra:
             print(f"      ! server counted {len(call.heard)} turns for {spoken} lines")
         # Each line with what the agent said back (heard may be cut short by a later reply).
         return ([(said, heard, call.replies.get(turn, ""), turn in call.by_code) for said, heard, turn in results],
-                reads, numbers)
+                reads, numbers, ended)
 
 
 def free_for(calendar: Appointments, expect: dict):
@@ -237,6 +249,15 @@ def start_server(log_path: pathlib.Path) -> subprocess.Popen:
     sys.exit("server did not start")
 
 
+BUSY = "service busy"   # the server's close reason after Groq refuses again and again (D-022)
+
+
+def stops_the_run(ended: str | None) -> bool:
+    """A call the server ended as busy: Groq's limit is reached, so later
+    calls would only hear the busy goodbye (and still cost Deepgram)."""
+    return ended == BUSY
+
+
 def business_of(spec: dict) -> str:
     """D-046 step 4: the business file (its name) a scripted call is for."""
     return spec.get("business", "clinic")
@@ -258,7 +279,10 @@ async def main() -> None:
     script["calls"] = [c for c in script["calls"] if business_of(c) == own]
     if script["calls"]:
         print(f"#### business: {own}")
-        await run_business(script)
+        if await run_business(script):
+            if others:
+                print(f"\n! not run (Groq's limit): {', '.join(c for calls in others.values() for c in calls)}")
+            sys.exit(2)
     for name, calls in others.items():
         # D-046 step 4: a fresh process, so every module loads that business
         # (it prints its own "#### business" header).
@@ -267,8 +291,9 @@ async def main() -> None:
         subprocess.run(["uv", "run", "python", str(pathlib.Path(__file__).resolve()), *calls], cwd=ROOT, env=env)
 
 
-async def run_business(script: dict) -> None:
-    """Every call in `script`, against one server for this business."""
+async def run_business(script: dict) -> bool:
+    """Every call in `script`, against one server for this business.
+    True if the run stopped because the server was busy (Groq's limit)."""
     log_path = ROOT / "logs" / f"eval-{time.strftime('%Y%m%dT%H%M%S')}.jsonl"
     log_path.parent.mkdir(exist_ok=True)
     server = start_server(log_path)
@@ -288,13 +313,16 @@ async def run_business(script: dict) -> None:
     # The run's own calendar (empty at the start, D-046 step 4): an earlier
     # call may already hold a scripted slot (D-026).
     calendar = Appointments(log_path.with_suffix(".bookings.db"))
+    busy = False
     try:
         for i, spec in enumerate(script["calls"]):
             print(f"\n== {spec['name']} ({spec['voice']})")
             expect = spec.get("expect", {})
             excluded = bookable(expect, today, free_for(calendar, expect))   # before the call books anything
             replies, booked_at = [], None
-            lines, reads, numbers = await run_call(spec, script["gap_ms"] / 1000)
+            lines, reads, numbers, ended = await run_call(spec, script["gap_ms"] / 1000)
+            if ended:
+                print(f"   ! the server ended the call early: {ended}")
             all_reads += reads
             all_numbers += numbers
             for n, (said, heard, reply, by_code) in enumerate(lines, start=1):
@@ -352,6 +380,10 @@ async def run_business(script: dict) -> None:
                     print(f"   booking: {verdict}  slot {state and state.get('booked_slot')}"
                           + (f"  call-back line heard: {row['said']}" if row["said"] is not None else ""))
             booking_rows.append(row)
+            if stops_the_run(ended):
+                busy = True
+                print("   ! Groq's limit is reached: the run stops here (later calls would hear only the busy line)")
+                break
             # Groq's per-minute token allowance refills between calls (D-022 addendum).
             if pause := pause_after(i, len(script["calls"]), script.get("pause_between_calls_s", 0)):
                 print(f"   (pausing {pause:g} s for Groq's per-minute limit)")
@@ -377,6 +409,7 @@ async def run_business(script: dict) -> None:
     print("(simulated page: a real browser adds ~20 ms before sound; numbers are best case)")
     if warning := rate_limit_warning(log_path.with_suffix(".server.log").read_text()):
         print(f"\n{warning}")
+    return busy
 
 
 if __name__ == "__main__":
