@@ -3510,3 +3510,60 @@ def test_scripted_surname_cue_matches_only_the_surname_question():
     assert cue in SURNAME_LINE.lower()
     assert all(cue not in line.lower() for line in (spell_line("Priya Shah"), spell_line("Priyasha"),
                                                     spell_line("Priya Shah", again=True)))
+
+
+# --- D-051: a call-back keeps the day the caller names, even a closed one ---
+
+def _wed_30(monkeypatch):
+    from datetime import datetime
+    from clinic_voice.appointments import TZ
+    monkeypatch.setattr("clinic_voice.session.clinic_now", lambda: datetime(2026, 12, 30, 10, 0, tzinfo=TZ))
+
+
+@pytest.mark.settings(**CB2, spell_names=False)
+def test_a_call_back_keeps_a_holiday_day(client, cal, stt, vad, llm, monkeypatch, caplog):
+    # The D-046 run: "Friday" on Wednesday 30 December is New Year's Day.
+    from datetime import time as T
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    _wed_30(monkeypatch)
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Okay.", None, date(2027, 1, 1), T(9, 0)),
+                                        _reply("Thanks.", "Sam Nguyen")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["I need to cancel my appointment.", "It was for Friday at nine.",
+                                        "Sam Nguyen."]}
+    done = _turns(client, 3)
+    assert done[2]["text"] == CALLBACK_NAME_LINE          # not the closed-day line
+    assert done[3]["text"] == PASSED_ON_LINE
+    [cb] = cal.callbacks()
+    assert (cb.reason, cb.name, cb.day, cb.at) == ("cancel", "Sam Nguyen", date(2027, 1, 1), T(9, 0))
+    assert "turn 2 callback_day=holiday" in caplog.text and "day_unbookable" not in caplog.text
+    assert "Friday" not in caplog.text and "2027-01-01" not in caplog.text
+
+
+@pytest.mark.settings(**CB2, spell_names=False)
+def test_a_call_back_keeps_a_weekend_day_code_fills(client, cal, stt, vad, llm, monkeypatch, caplog):
+    # The model leaves the day blank; code reads "Saturday" (D-023) and keeps it.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    _wed_30(monkeypatch)
+    llm["kwargs"] = {"pieces_by_call": [_reply(CB_LINE), _reply("Okay."), _reply("Thanks.", "Sam Nguyen")]}
+    vad["probs"] = SPEECH_THEN_QUIET * 3
+    stt.kwargs = {"final_on_finalize": ["I want to move my booking.", "It was on Saturday.", "Sam Nguyen."]}
+    done = _turns(client, 3)
+    assert done[2]["text"] == CALLBACK_NAME_LINE
+    [cb] = cal.callbacks()
+    assert cb.day == date(2027, 1, 2)
+    assert "turn 2 callback_day=closed" in caplog.text and "date_by=code" in caplog.text
+
+
+@pytest.mark.settings(**CB2, spell_names=False)
+def test_before_the_call_back_line_a_holiday_is_still_refused(client, cal, stt, vad, llm, monkeypatch, caplog):
+    # D-051 changes nothing for a new booking: Friday 1 January is closed.
+    from datetime import time as T
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    _wed_30(monkeypatch)
+    llm["kwargs"] = {"pieces_by_call": [_reply("Friday at nine, sure.", None, date(2027, 1, 1), T(9, 0))]}
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": ["Can I book Friday at nine?"]}
+    done = _turns(client, 1)
+    assert done[1]["text"] == closed_day_line(date(2027, 1, 1), date(2027, 1, 4), "New Year's Day")
+    assert "turn 1 day_unbookable=holiday" in caplog.text and "callback_day" not in caplog.text

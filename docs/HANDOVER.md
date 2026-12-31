@@ -272,6 +272,9 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
      spelled again (D-045); a name heard as one word ("Priyasha") gets
      "And what's your surname?" and is split or joined (D-050). Live run
      of D-050 still to do (paid, ask first).
+   - (Done, D-051.) call-back days: after the call-back line a closed or
+     holiday day is kept for the team (the 29-30 Dec runs lost "Friday",
+     New Year's Day). Not yet seen live.
    D-045: a spelling with 2+ letters of the heard word missing (in
    order, nothing else changed) is asked again once; the second try goes
    to the read-back. The scripted caller now says no to wrong letters

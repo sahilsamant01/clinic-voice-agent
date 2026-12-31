@@ -3362,3 +3362,42 @@ scripted cue). Clinic texts: 43 of 43 unchanged; only SURNAME_LINE
 added. Breakage check 11/11 (one missed at first: without the question
 words, "Pardon?" would be a surname; a test was added), files restored
 by md5, data/ unchanged. A live run is still to do (paid, ask first).
+
+## D-051 A call-back keeps the day the caller names, even a closed one (2026-12-31)
+
+**Problem.** In the D-044 and D-046 runs both call-back calls were saved
+with no day, though the callers said "It was for Friday at nine" and
+"Wait, no, I mean Friday". Those runs were on 29 and 30 December, so
+Friday was 1 January, New Year's Day: the server log shows
+`day_unbookable=holiday`. The rules that drop a closed or holiday day
+(D-037: an unbookable day is not a known day; D-040: code answers a
+closed day and the model's day is not taken; D-041: holidays) exist so a
+new booking is never made on a day the clinic can't book. After the
+call-back line nothing can be booked in that call (D-028), and the day
+describes the caller's existing booking, which the team needs to find
+it (D-043). Earlier runs, when Friday was not a holiday, saved it.
+
+**Decision.** Once the call-back line has been said (`booking.callback`),
+code no longer drops a day for being closed, a holiday or too far ahead:
+- the D-040 check is skipped (no "we're closed that day" line; the
+  model's day is kept, or code's D-023 fill from the caller's words);
+- the D-037 check after merging keeps the day and logs `turn N
+  callback_day=holiday|closed|too_far` instead of `day_unbookable=...`
+  (a code, never the day);
+- the call-back record saves the day as given.
+Before the call-back line nothing changes: a new booking on a closed day
+or holiday is still refused, and the caller hears why.
+
+**Not chosen.** Saving the caller's raw words for the team (records and
+logs hold codes and checked values, not free text, D-043). Changing the
+eval's expected day (the miss is real, not a scoring quirk).
+
+**Checked (free).** 964 tests pass (3 new calls on Wednesday 30
+December: a cancel with "Friday at nine" saves 1 January 9 am with no
+closed line; a move with "Saturday" left blank by the model is filled by
+code and saved; a new booking for Friday before any call-back still
+gets the New Year's Day line). Clinic texts: 44 of 44 unchanged.
+Breakage check 4/4 (each skip removed, the check inverted, the old log
+code), session.py restored by md5, data/ unchanged. Not yet in a live
+run: the scripted cancel and interrupt-greeting calls should now score
+the day when Friday is a holiday.

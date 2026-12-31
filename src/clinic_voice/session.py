@@ -1025,7 +1025,9 @@ class CallSession:
             now = clinic_now()
             asked = day_from_words(caller_text, now.date(), self.days, True)
             why = day_reason(asked, now) if asked else None
-            if why in ("closed", "holiday"):   # D-041: a public holiday too
+            # D-051: after the call-back line the day is the caller's existing
+            # booking, not a new one: kept (logged below), never answered "closed".
+            if why in ("closed", "holiday") and not self.booking.callback:   # D-041: a public holiday too
                 self.closed_asked = asked
                 facts, date_by = replaced(facts, date=None), "none"
                 log.info("turn %d day_unbookable=%s", number, why)
@@ -1084,10 +1086,14 @@ class CallSession:
             self.name_conf = name_confidence(self.booking.name, self.heard_words)
             log.info("turn %d name_conf=%s", number, "none" if self.name_conf is None else f"{self.name_conf:.2f}")
         if self.booking.date and self.appointments and (why := day_reason(self.booking.date, clinic_now())):
-            # D-037: not kept as a known day, so later replies (and their
-            # details in the history) don't carry it; the note asks again.
-            self.booking.date = None
-            log.info("turn %d day_unbookable=%s", number, why)
+            if self.booking.callback:
+                # D-051: kept for the team; nothing is booked after the call-back line.
+                log.info("turn %d callback_day=%s", number, why)
+            else:
+                # D-037: not kept as a known day, so later replies (and their
+                # details in the history) don't carry it; the note asks again.
+                self.booking.date = None
+                log.info("turn %d day_unbookable=%s", number, why)
         slot = self.booking.slot()
         if slot and self.appointments:
             self.booking.last_check = self.appointments.check(slot, clinic_now(), self.booking.chosen()) or "free"
