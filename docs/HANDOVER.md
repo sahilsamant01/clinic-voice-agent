@@ -262,8 +262,10 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    p95 1239 ms. Off-topic call asked the name 3 times against the note;
    a free Groq check (old vs new labels, 9/10 each) cleared the labels.
    FOLLOW-UPS found by the run (none caused by step 4):
-   - the model asks the name when the note says ask the day (off-topic
-     call, open day, caller said "today");
+   - (Done, D-048.) the model asked the name when the note said ask the
+     day: after closing, the note now says today is finished. Still
+     open: "Can I come in today?" while open gets the name asked 4/5,
+     as code doesn't read "today" as a day word (next: D-023 reads it);
    - (Done, D-045, below.) D-042 spelling could damage a well-heard name
      ("Jordan" -> "Jdan"); the scripted caller always said yes;
    - call-back names: Deepgram drops a first letter ("Sam Guyen") and

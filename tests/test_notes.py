@@ -406,3 +406,57 @@ def test_next_free_times_skip_new_years_day(cal):
     n = _note_on(date(2026, 12, 31), 8, cal=cal)
     assert "Next free times: Thursday 31 December" in n
     assert "Friday 1 January" not in n and "Monday 4 January" in n
+
+
+# --- D-048: the note says when today is finished ---
+
+LATE = datetime(2026, 12, 17, 17, 10, tzinfo=TZ)   # Thursday, after the last start
+
+
+def late_note(state, cal, caller_text="", now=LATE, today=THU):
+    return clinic_note(state, caller_text, today, set(offered_days(today)), cal, now)
+
+
+def test_after_closing_the_note_says_today_is_closed(cal):
+    n = late_note(BookingState(), cal, "Whatsoever like today,")
+    line = ("- The clinic has closed for today; its last appointment time today has passed. "
+            "The first day with free times is Friday 18 December.")
+    assert line in n
+    assert n.index(line) < n.index("- Next free times:")   # before the times, as measured
+    assert n.endswith("- Ask next for: the day.")
+
+
+def test_a_booked_out_today_is_not_called_closed(cal):
+    for s in slots_on(THU):
+        cal.book(s, "Casey Brown", NOW)
+    n = note(BookingState(), cal)
+    assert "- Today has no free times left. The first day with free times is Friday 18 December." in n
+    assert "has closed for today" not in n
+
+
+def test_the_line_fits_the_service(cal):
+    # 4:10 pm: a 30-minute 4:30 still fits; a 60-minute one doesn't.
+    at = datetime(2026, 12, 17, 16, 10, tzinfo=TZ)
+    assert "for today" not in late_note(BookingState(), cal, now=at)
+    long = late_note(BookingState(service="long consultation"), cal, now=at)
+    assert "- The clinic has closed for today;" in long
+
+
+def test_no_line_while_today_has_times_or_a_day_is_known(cal):
+    assert "for today" not in note(BookingState(), cal)
+    assert "today has no free" not in note(BookingState(), cal).lower()
+    known = late_note(BookingState(date=FRI), cal)
+    assert "for today" not in known and "no free times left" not in known
+
+
+def test_a_closed_day_keeps_its_own_line(cal):
+    sat_now = datetime(2026, 12, 19, 10, 0, tzinfo=TZ)
+    n = late_note(BookingState(), cal, now=sat_now, today=SAT)
+    assert "- The clinic is closed today (Saturday) and tomorrow (Sunday)." in n
+    assert "has closed for today;" not in n and "no free times left" not in n
+
+
+def test_the_salon_hears_its_own_name(cal, monkeypatch):
+    from clinic_voice import business
+    monkeypatch.setattr(business, "BUSINESS", business.BUSINESS.model_copy(update={"called": "the salon"}))
+    assert "- The salon has closed for today;" in late_note(BookingState(), cal)

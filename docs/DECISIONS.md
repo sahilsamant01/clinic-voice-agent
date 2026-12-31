@@ -3170,3 +3170,68 @@ logs/latency.jsonl modified time unchanged (21 Dec). Breakage check 5/5:
 shared bookings path off, shared latency path off, alarm off, relative
 paths slipping past the alarm, cache not cleared; conftest restored by
 md5.
+
+## D-048 The note says when today is finished (2026-12-31)
+
+**Problem.** In the D-044 run the off-topic caller said something with
+"today" in it ("Whatsoever like today", Deepgram's hearing of "What's the
+weather like today?") after closing time. The model said "What is your
+name?" three turns running, against the note's "Ask next for: the day".
+A free check rebuilt that turn (Tuesday 29 December, 5:38 pm Sydney, that
+run's calendar): the name asked 9 times in 10, and every reply set the
+date to today. "Today" is not a day word code reads (D-023 reads weekdays
+and "tomorrow"), so the model fills it in. The note listed the next free
+times from Wednesday but never said today had none left, so the model
+took the day as settled and moved on to the name. The same gap had the
+agent say "I have some times available for today" after closing in the
+D-046 run.
+
+**Decision.** When no day is known, today is an open day, and today has
+no free times left for the call's service, the note adds one line before
+the free times:
+- every start time today that fits the service has passed: "- {Called}
+  has closed for today; its last appointment time today has passed. The
+  first day with free times is {day}."
+- otherwise (times left, all booked): "- Today has no free times left.
+  The first day with free times is {day}."
+Code finds the first day with free times from the calendar. A closed day
+or holiday keeps its own line (D-028, D-041), never both. {Called} comes
+from the business file. Code: `_today_done` in notes.py.
+
+**Measured (free Groq, the same D-044 turn, 10 requests each).**
+- As it was: name asked 9/10.
+- A, off-topic rule "then ask what the note says to ask next": 10/10.
+  No help.
+- "Today has no free times left": 0/10, but 5 replies said "fully
+  booked", which was untrue.
+- "Closed for today" wording (the one chosen): 0/10; all 10 said the
+  clinic had closed and offered Wednesday.
+
+**Not chosen.** Prompt wording (measured, no effect). A firmer "don't ask
+the name yet" in every note (changes every note, misses the cause). A
+code guard swapping out name questions (more code, treats the symptom).
+
+**Checked.**
+- 915 tests pass (6 new note tests: closed wording and its place, booked
+  out not called closed, the service's length, no line with times left
+  or a day known, a closed day's own line, the salon's name).
+- Clinic texts: 40 of 40 unchanged (the baseline's notes are at 10 am,
+  when today has times).
+- Breakage check 6/6, notes.py restored by md5. A seventh fault (the
+  first free day allowed to be today) was missed because it can't
+  happen: the line only shows when today has no free times. That check
+  was redundant and is removed.
+- Free Groq recheck with the real code: the D-044 turn asked the name 0/10
+  (all said closed for today and offered Wednesday). "Hi, I'd like to
+  book an appointment" at 10 am Wednesday: "What day would you like to
+  come in?" 5/5.
+- Found, not fixed: "Can I come in today?" at 10 am, when today has
+  times, still gets the name asked 4/5 ("Yes, we have some times
+  available today. What is your name?") instead of the time. The same
+  root: code doesn't read "today", so the note asks for the day while
+  the model has taken today. A follow-up: code reads "today" as a day
+  word (D-023) when today is open with free times.
+- A slip from D-047's breakage check, found here: with the alarm turned
+  off, the alarm test really connected and left an empty data/never.db
+  (0 bytes, made at the check's minute). Removed; data/bookings.db
+  unchanged (same md5).

@@ -9,7 +9,7 @@ from datetime import date, datetime, time, timedelta
 
 from clinic_voice import business
 from clinic_voice.business import cap
-from clinic_voice.appointments import SLOT, Appointments, TZ, day_reason, holiday_name, is_open
+from clinic_voice.appointments import SLOT, Appointments, TZ, day_reason, holiday_name, is_open, slots_on
 from clinic_voice.booking import BookingState, day_from_words, sayable_name, time_asked, time_from_words, today_named
 
 NEXT_DAYS = 3        # with no day known: this many open days, first free run of morning and afternoon
@@ -128,6 +128,8 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
         # D-032: code writes both choices; the model asked "Which Monday?" vaguely.
         lines.append(f"- The caller named today's weekday. Ask whether they mean today, "
                      f"{spoken_day(today)}, or {spoken_day(today + timedelta(days=7))}.")
+    if day is None and appointments is not None and (done := _today_done(today, days, appointments, now, service)):
+        lines.append(done)
     if appointments is not None:
         lines += _calendar_lines(day, when, days, appointments, now, service)
     # Code picks the one question (day, then time, then name): left to the
@@ -139,6 +141,25 @@ def clinic_note(state: BookingState, caller_text: str, today: date, days: set[da
         lines.append(f"- Ask next for: the {needed[0]}." if needed
                      else "- Ask next for: nothing; don't ask for more details.")
     return "\n".join(lines)
+
+
+def _today_done(today: date, days: set[date], appointments: Appointments, now: datetime,
+                service=None) -> str | None:
+    """D-048: an open day with no free times left says so. Left unsaid, the
+    model took "today" as the day and asked for the name. A closed day or a
+    holiday has its own line (D-028, D-041)."""
+    if not is_open(today) or appointments.free_slots(today, now, service):
+        return None
+    biz = business.BUSINESS
+    length = (service or biz.default_service).minutes
+    close = datetime.combine(today, biz.calendar.closes, tzinfo=TZ)
+    still = [s for s in slots_on(today) if s > now and s + timedelta(minutes=length) <= close]
+    # Today has none free (above), so the first free day is a later one.
+    first = next((d for d in sorted(days) if appointments.free_slots(d, now, service)), None)
+    then = f" The first day with free times is {spoken_day(first)}." if first else ""
+    if still:
+        return f"- Today has no free times left.{then}"
+    return f"- {cap(biz.called)} has closed for today; its last appointment time today has passed.{then}"
 
 
 def _closed_label(d: date) -> str:
