@@ -3235,3 +3235,62 @@ code guard swapping out name questions (more code, treats the symptom).
   off, the alarm test really connected and left an empty data/never.db
   (0 bytes, made at the check's minute). Removed; data/bookings.db
   unchanged (same md5).
+
+## D-049 Code reads "today" when it is about booking (2026-12-31)
+
+**Problem.** "Can I come in today?" while the clinic is open got the name
+asked 4 times in 5 on free Groq ("Yes, we have some times available
+today. What is your name?"), skipping the time. D-023 left "today" out of
+the day words on purpose: it is often not about a date ("the weather
+today"). So the note, built before the model replies, said "Ask next for:
+the day" while the model set the date to today and skipped to the name.
+From the next turn on the model's date counts, so the gap is that one
+turn, as in D-048.
+
+**Decision.** "today" becomes a day word (so it counts in D-023's "only
+one day word" test), but code reads it as the day only when:
+1. it is the only day word, with no negation in its clause (D-023);
+2. the caller's words for the turn have a booking word: book, booking,
+   appointment, come in, see, available, free;
+3. today is open and still has free times for the call's service.
+Otherwise it is left to the model, as before. After closing D-048's line
+speaks; a closed day or holiday has D-028 and D-041's. The rule is in
+`day_from_words`, so the D-023 fill uses it too (code fills today when
+the model leaves the date blank; the model's date still always wins).
+D-032's "today or next week?" is still only for a weekday said on that
+weekday: "today" never triggers it.
+
+One small change in passing: "Can I book today or tomorrow?" used to be
+read as tomorrow (the only day word then); now it has two day words and
+is left to the model.
+
+**Measured (free Groq, "Can I come in today?" at 10 am Wednesday).** As
+it was: name 4/5. With the note this rule writes ("Known: day Wednesday
+30 December... Ask next for: the time"): time 10/10 ("Yes, we have
+availability today. What time suits you best?"). The weather question
+and the D-044 after-closing turn were not re-sent: the rule doesn't
+fire for them, so their notes don't change (unit tests and the text
+baseline show it).
+
+**Not chosen.** Reading every "today" (undoes D-023's reason: "What's the
+weather like today?" would be a booking day). A note line "the caller
+said today" (leaves the choice to the model, which got it wrong).
+
+**Known gap.** A booking word in a "today" sentence that is not about
+booking: "Is the doctor free today to talk?" is read as today. Rare, and
+the model's date wins whenever it gives one.
+
+**Checked (free).**
+- 930 tests pass (15 new: 6 booking phrasings incl. a curly
+  apostrophe, 6 left to the model (weather, the D-044 words, a
+  negation, two day words, no booking word), finished/closed/holiday
+  today, "today" is not today's weekday, and the note asks for the time
+  (or, for a long service late in the day, says closed and asks the
+  day)).
+- Clinic texts: 43 compared (the 40 before plus 3 "today" notes); only
+  "today booking" (now knows the day, asks the time) and "today or
+  tomorrow" (no longer read as tomorrow) changed.
+- Breakage check 6/6, booking.py restored by md5, data/ unchanged (the
+  check now removes any file a fault leaves there; none was). A seventh
+  fault (curly apostrophes not straightened) was missed because it can't
+  matter: no booking word has an apostrophe. That step was removed.

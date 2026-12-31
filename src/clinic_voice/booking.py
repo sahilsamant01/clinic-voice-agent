@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from datetime import date as Date, time as Time  # fields below are named date/time
 
-from clinic_voice.appointments import CLOSE, OPEN, TZ
+from clinic_voice.appointments import CLOSE, OPEN, TZ, is_open
 from clinic_voice import business
 from clinic_voice.business import Service
 from clinic_voice.facts import Facts
@@ -24,8 +24,11 @@ def clinic_now() -> datetime:
 
 _WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4,
              "saturday": 5, "sunday": 6}
-# No "today": it is often not about a date ("the weather today"; scripted run).
-_DAY_WORD = re.compile(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow)\b")
+# "today" counts as a day word, so "today or tomorrow" is not clear; but it is
+# read as the day only with a booking word (D-049): it is often not about a
+# date ("the weather today"; scripted run, D-023).
+_DAY_WORD = re.compile(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today)\b")
+_BOOKING_WORD = re.compile(r"\b(book|booking|appointment|come in|see|available|free)\b")
 _NEGATION = re.compile(r"\b(not|no|never|except)\b|n't\b")
 _CLAUSE_END = re.compile(r"[.,!?;]")
 _YES = re.compile(r"\b(yes|yeah|yep|yup|correct|sure|okay|ok|perfect)\b"
@@ -49,17 +52,23 @@ def _clear_day_word(text: str) -> str | None:
 def today_named(text: str, today: date) -> bool:
     """The caller clearly named today's weekday: today or next week? (D-032)"""
     word = _clear_day_word(text)
-    return word is not None and word != "tomorrow" and _WEEKDAYS[word] == today.weekday()
+    return word in _WEEKDAYS and _WEEKDAYS[word] == today.weekday()
 
 
 def day_from_words(text: str, today: date, days: set[date], today_free: bool = True) -> date | None:
     """The day the caller named in their own words, only when it is clear
-    (D-023): one clear day word, in the offered list. Today's weekday said
+    (D-023): one clear day word, in the offered list; "today" only with a
+    booking word, while today has free times (D-049). Today's weekday said
     today means next week only when today has no free times left (D-032);
     otherwise it is left open. Anything else: None (left to the model)."""
     word = _clear_day_word(text)
     if word is None:
         return None
+    if word == "today":
+        # D-049: only about a booking, and only while today can still be
+        # booked; otherwise the D-048, D-028 or D-041 note line speaks.
+        booking = _BOOKING_WORD.search(text.lower())
+        return today if booking and is_open(today) and today_free and today in days else None
     if word == "tomorrow":
         d = today + timedelta(days=1)
     else:

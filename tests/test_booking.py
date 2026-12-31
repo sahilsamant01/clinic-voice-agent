@@ -623,3 +623,61 @@ def test_one_letter_fewer_or_a_letter_added_is_still_said_back():
     assert _asked("Sam Phillips").take_spelling("philips") == "confirm"
     assert _asked("Jordan Lee").take_spelling("leee") == "confirm"
     assert _asked("Jordan Lee").take_spelling("lee") == "yes"
+
+
+# --- D-049: "today" is read only when it is about a booking ---
+
+SAT = date(2026, 12, 19)
+XMAS = date(2026, 12, 25)   # a Friday, a public holiday
+
+
+@pytest.mark.parametrize("text", [
+    "Can I come in today?",
+    "Do you have anything available today?",
+    "I'd like to book an appointment today.",
+    "Could the doctor see me today?",
+    "Are you free today?",
+    "Can I come in today\u2019s afternoon?",   # a curly apostrophe, as Deepgram writes it
+])
+def test_today_with_a_booking_word_is_today(text):
+    assert day_from_words(text, THU, DAYS14) == THU
+
+
+@pytest.mark.parametrize("text", [
+    "What's the weather like today?",     # not about a booking (D-023's reason)
+    "Whatsoever like today,",             # the D-044 off-topic call, as heard
+    "I can't come in today.",             # negation
+    "Not today, can I book Friday?",      # two day words
+    "Can I book today or tomorrow?",      # two day words: not clear
+    "today",                              # no booking word
+])
+def test_today_without_a_clear_booking_is_left_to_the_model(text):
+    assert day_from_words(text, THU, DAYS14) is None
+
+
+def test_today_is_not_read_once_today_is_finished_or_closed():
+    # D-048, D-028, D-041 lines speak instead.
+    assert day_from_words("Can I come in today?", THU, DAYS14, today_free=False) is None
+    assert day_from_words("Can I come in today?", SAT, set(offered_days(SAT))) is None
+    assert day_from_words("Can I come in today?", XMAS, set(offered_days(XMAS))) is None
+
+
+def test_today_is_not_todays_weekday():
+    # D-032's "today or next week?" is for "Thursday" said on a Thursday only.
+    assert today_named("Can I come in today?", THU) is False
+    assert today_named("Can I book for Thursday?", THU) is True
+
+
+def test_the_note_asks_for_the_time_after_today(tmp_path):
+    from clinic_voice.appointments import Appointments
+    from clinic_voice.notes import clinic_note
+    now = datetime(2026, 12, 17, 10, 0, tzinfo=TZ)
+    n = clinic_note(BookingState(), "Can I come in today?", THU, DAYS14, Appointments(tmp_path / "b.db"), now)
+    assert "- Known: day Thursday 17 December." in n
+    assert "- Free start times on Thursday 17 December:" in n
+    assert n.endswith("- Ask next for: the time.")
+    # A long service late in the day: today can't fit it, so it isn't read.
+    late = datetime(2026, 12, 17, 16, 10, tzinfo=TZ)
+    n = clinic_note(BookingState(service="long consultation"), "Can I come in today?", THU, DAYS14,
+                    Appointments(tmp_path / "c.db"), late)
+    assert "- The clinic has closed for today;" in n and n.endswith("- Ask next for: the day.")
