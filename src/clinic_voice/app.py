@@ -86,7 +86,8 @@ async def lifespan(app: FastAPI):
     app.state.vad_model = load_model(settings.vad_model_path)
     app.state.latency_log = LatencyLog(settings.latency_log_path)
     app.state.appointments = Appointments(settings.bookings_path)
-    seed_demo(app.state.appointments, clinic_now())  # a few taken slots, once
+    if settings.demo_bookings:   # off for the scripted eval (D-046 step 4)
+        seed_demo(app.state.appointments, clinic_now())  # a few taken slots, once
     if not holidays_cover(clinic_now()):
         # D-041: past this date public holidays would be booked like any weekday.
         log.warning("public holiday list ends %s, inside the booking window: add next year's dates",

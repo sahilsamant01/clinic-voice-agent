@@ -1,6 +1,7 @@
 """Score the booking details a scripted call ended with (D-021).
 
-calls.json gives each call an "expect": {"name", "day", "time"}.
+calls.json gives each call an "expect": {"name", "day", "time"}, and
+D-046 step 4 "service" and "phone" for calls that book them.
 - day is a weekday name ("Thursday") or "tomorrow", so the expectation
   holds whatever day the run happens on.
 - null = the caller never said it, so the right answer is null too.
@@ -78,29 +79,35 @@ def flagged(reply: str, by_code: bool) -> bool:
 
 # --- D-026: booking completion ---------------------------------------------
 
+_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
 def _expected_date(day: str, today: date) -> date:
     """The date the script's day word most likely means: tomorrow, or the
     next such weekday after today (as D-023 reads it)."""
     if day == "tomorrow":
         return today + timedelta(days=1)
-    names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-    ahead = (names.index(day.lower()) - today.weekday()) % 7 or 7
+    ahead = (_WEEKDAYS.index(day.lower()) - today.weekday()) % 7 or 7
     return today + timedelta(days=ahead)
 
 
 def bookable(expect: dict, today: date, is_free) -> str | None:
     """Why a call expected to book CAN'T on this run's date, or None.
-    `is_free(date, time)` asks the run's calendar (demo bookings move with
-    the date, so a scripted slot may already be held)."""
+    `is_free(date, time)` asks the run's calendar, for the call's own
+    service (D-046 step 4): an earlier call, or a demo booking where the
+    run keeps them, may already hold the slot."""
     if not expect.get("booked"):
         return None
+    if expect["day"].lower() == _WEEKDAYS[today.weekday()]:
+        # D-032: the agent asks "today or next week?", which no script answers.
+        return f"{expect['day']} is today: the agent asks which one (D-032)"
     d, t = _expected_date(expect["day"], today), time.fromisoformat(expect["time"])
     if d.weekday() not in WORKDAYS:   # D-044: the file's open days
         return f"{expect['day']} is {d:%A}: closed"
     if name := holiday_name(d):   # D-041
         return f"{expect['day']} is {d:%A} {d.day} {d:%B}: closed ({name} public holiday)"
     if not is_free(d, t):
-        return f"{d:%A} {d.day} {d:%B} {expect['time']} already taken (demo booking)"
+        return f"{d:%A} {d.day} {d:%B} {expect['time']} already taken"
     return None
 
 
@@ -119,7 +126,8 @@ def score_booking(expect: dict, state: dict | None, today: date) -> dict | None:
     right_slot = name_right = None
     if booked:
         right_slot = bool(expect["booked"]) and _day_ok(expect.get("day"), slot["date"], today) \
-            and slot["time"] == expect.get("time")
+            and slot["time"] == expect.get("time") \
+            and ("service" not in expect or slot.get("service") == expect["service"])   # D-046 step 4
         if expect.get("name"):
             name_right = _same_name(expect["name"], slot["name"])
     return {"expected": bool(expect["booked"]), "booked": booked, "right_slot": right_slot,
@@ -160,6 +168,7 @@ def summarise_bookings(rows: list[dict]) -> str:
     done = [r for r in rows if r.get("score") and r["score"]["expected"] and r["score"]["right_slot"]]
     want = [s for s in scored if s["expected"]]
     names = [r["score"]["name_right"] for r in done if r["score"]["name_right"] is not None]
+    phones = [r["phone"] for r in done if r.get("phone") is not None]   # D-046 step 4
     said = [r["said"] for r in rows if r.get("said") is not None]
     excluded = [r["excluded"] for r in rows if r.get("excluded")]
     out = (f"completed {len(done)}/{len(want)}, WRONG bookings {sum(s['wrong'] for s in scored)}, "
@@ -171,9 +180,20 @@ def summarise_bookings(rows: list[dict]) -> str:
         cb_names = [c["name_right"] for c in cbs if c["name_right"] is not None]
         out += (f", call-backs saved {sum(c['saved'] for c in cbs)}/{len(cbs)} "
                 f"(reason right {sum(reasons)}/{len(reasons)}, name right {sum(cb_names)}/{len(cb_names)})")
+    if phones:
+        out += f", phone right {sum(phones)}/{len(phones)}"
     if excluded:
         out += f"; excluded {len(excluded)} ({'; '.join(excluded)})"
     return out
+
+
+def phone_right(expect: dict, booked_phone: str | None) -> bool | None:
+    """D-046 step 4: was the booking saved with the caller's number? None
+    when the call expects no phone. Read from the run's own bookings file:
+    the eval-state file keeps only a code (D-046 step 3)."""
+    if "phone" not in expect:
+        return None
+    return booked_phone == expect["phone"]
 
 
 def model_label(env: dict, main_model: str) -> str:
@@ -247,6 +267,23 @@ def letters_answer(line: dict, reply: str) -> tuple[str, bool]:
     say, letters right)."""
     want = line["letters"] if isinstance(line["letters"], list) else [line["letters"]]
     right = said_letters(reply) in want
+    return (line["say"] if right else line["else_say"]), right
+
+
+_NUMBER = re.compile(r"I have ((?:\d[ ,]*)+)\. Is that right\?")
+
+
+def said_number(reply: str) -> str | None:
+    """D-046 step 4: the digits code said back ("I have 0 4 1 2, 3 4 5, 6 7 8.
+    Is that right?")."""
+    m = _NUMBER.search(reply)
+    return re.sub(r"\D", "", m[1]) if m else None
+
+
+def number_answer(line: dict, reply: str) -> tuple[str, bool]:
+    """A cued answer to the number said back: "say" (yes) only if the digits
+    are the caller's, else "else_say" (no). Returns (line to say, right)."""
+    right = said_number(reply) == line["phone"]
     return (line["say"] if right else line["else_say"]), right
 
 

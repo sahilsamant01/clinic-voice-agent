@@ -295,8 +295,27 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    the caller's words (phone.py), says them back 4-3-3 / 2-4-4, two
    tries, then books without it. Stored only in data/; logs a code and
    a digit count. Clinic texts unchanged. 897 tests, breakage 21/21.
-   Next: step 4 (live check: clinic eval ~11 cents, salon calls in the
-   eval, a ~1 cent Deepgram check of spoken numbers; ask before each).
+   D-046 step 4 (free part done): calls.json calls may name a business;
+   run_eval.py runs the clinic, then itself again per other business
+   (BUSINESS_FILE). Two salon calls (salon-colour, salon-ask) with
+   honest phone answers; service and phone scored (phone from the run's
+   bookings file). 904 tests. Deepgram check (~0.35 cents): 5 of 5 spoken
+   numbers came back as plain digits and were read right. Full run
+   2026-12-30 (logs/eval-d046.out, ~14 cents) NOT VALID: one Groq 429 in
+   each section. Clinic 3/3 completed, 0 wrong; D-045 honest no worked
+   twice live; salon-colour did service, spelling and phone right but
+   its final yes was the refused reply (not booked); salon-ask excluded
+   (demo slot). p95 2.3-2.7 s from Groq slow starts. A valid salon run
+   is still needed (~4 cents, ask first). Salon rerun 2026-12-31: no
+   429, but both calls hit the date (colour 10-12 overlaps a demo 11:00;
+   "Thursday" said on a Thursday is asked about). Found: the runner's
+   free-slot check ignores the service length, and doesn't treat today's
+   weekday as ambiguous. FIXED (runner fix, same day): the check uses the
+   call's own service, today's weekday is left out (D-032), and the eval
+   server starts with no demo bookings (DEMO_BOOKINGS=false, new setting
+   demo_bookings, default true). 907 tests pass; breakage 7/7. Next: a
+   paid salon rerun (~4 cents, ask first; not on a Thursday or Saturday),
+   then commit step 4.
    Open choices for step 3: salon asks for a phone, clinic not
    (suggested). FOLLOW-UP: the test run opens the real data/bookings.db.
    name_conf from the runs: compare it with

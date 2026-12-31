@@ -140,7 +140,7 @@ def test_tomorrow_on_a_weekend_is_excluded():
 
 
 def test_tomorrow_on_a_public_holiday_is_excluded():
-    # D-041: not "already taken (demo booking)", and not a failed booking.
+    # D-041: not "already taken", and not a failed booking.
     sun = date(2026, 12, 27)
     assert bookable({"day": "tomorrow", "time": "09:00", "booked": True}, sun, lambda d, t: False) == \
         "tomorrow is Monday 28 December: closed (Boxing Day public holiday)"
@@ -148,7 +148,7 @@ def test_tomorrow_on_a_public_holiday_is_excluded():
 
 def test_a_slot_held_by_a_demo_booking_is_excluded():
     taken = lambda d, t: not (d == date(2026, 12, 22) and t == time(14, 30))
-    assert bookable(BOOK_TUE, THU, taken) == "Tuesday 22 December 14:30 already taken (demo booking)"
+    assert bookable(BOOK_TUE, THU, taken) == "Tuesday 22 December 14:30 already taken"
     assert bookable(BOOK_TUE, THU, lambda d, t: True) is None
     assert bookable({"booked": False}, THU, taken) is None
 
@@ -182,10 +182,35 @@ def test_an_unwanted_booking_is_wrong_even_at_the_named_slot():
     assert score_booking(expect, _state(_slot("2026-12-22", "14:30")), THU)["wrong"] is True
 
 
-def test_todays_weekday_means_next_week():
+def test_todays_weekday_is_excluded_not_guessed():
+    # D-046 step 4: "Thursday" on a Thursday makes the agent ask which one
+    # (D-032), which no script answers, so the call is left out.
     asked = []
-    bookable({"day": "Thursday", "time": "14:30", "booked": True}, THU, lambda d, t: asked.append(d) or True)
-    assert asked == [date(2026, 12, 24)]
+    is_free = lambda d, t: asked.append(d) or True
+    assert bookable({"day": "Thursday", "time": "14:30", "booked": True}, THU, is_free) == \
+        "Thursday is today: the agent asks which one (D-032)"
+    assert asked == []                      # the calendar isn't even asked
+    assert bookable({"day": "Friday", "time": "14:30", "booked": True}, THU, is_free) is None
+    assert bookable({"day": "tomorrow", "time": "14:30", "booked": True}, THU, is_free) is None
+    assert asked == [date(2026, 12, 18), date(2026, 12, 18)]   # tomorrow is never "today"
+
+
+def test_the_free_check_uses_the_call_s_own_service(tmp_path, monkeypatch):
+    # D-046 step 4: a long service must fit whole, as on a real call.
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import run_eval
+    from datetime import datetime
+    from clinic_voice.appointments import TZ, Appointments
+    now = datetime(2026, 12, 17, 8, 0, tzinfo=TZ)
+    monkeypatch.setattr(run_eval, "clinic_now", lambda: now)
+    cal = Appointments(tmp_path / "b.db")
+    cal.book(datetime(2026, 12, 22, 10, 30, tzinfo=TZ), "Casey Brown", now)   # one 30-minute slot
+    long = {"day": "Tuesday", "time": "10:00", "booked": True, "service": "long consultation"}
+    short = {**long, "service": "standard consultation"}
+    plain = {k: v for k, v in long.items() if k != "service"}   # no service: the first one
+    assert bookable(long, THU, run_eval.free_for(cal, long)) == "Tuesday 22 December 10:00 already taken"
+    assert bookable(short, THU, run_eval.free_for(cal, short)) is None
+    assert bookable(plain, THU, run_eval.free_for(cal, plain)) is None
 
 
 def test_names_match_whatever_the_case():
@@ -354,7 +379,7 @@ def test_every_scripted_read_back_answer_expects_the_letters_the_caller_spelled(
                 assert t["else_say"] == "No, that's not right." and t["only_if_agent_said"] == "Is that right?"
                 assert set(want) <= spelled, (call["name"], want, spelled)
             if t.get("only_if_agent_said") == "Is that right?":
-                assert "letters" in t, (call["name"], "a read-back answer that can't say no")
+                assert "letters" in t or "phone" in t, (call["name"], "a read-back answer that can't say no")   # D-046
 
 
 def test_re_spell_cues_match_code_s_spell_again_line():
@@ -371,3 +396,86 @@ def test_audio_is_made_for_both_answers_of_a_read_back():
     from make_audio import lines_of
     assert lines_of(YES_LINE) == ["Yes, that's right.", "No, that's not right."]
     assert lines_of({"say": "Bye."}) == ["Bye."]
+
+
+# --- D-046 step 4: the salon in the eval; service and phone scored ---
+
+def test_a_booking_must_carry_the_expected_service():
+    from score import score_booking
+    today = date(2026, 12, 30)   # a Wednesday
+    expect = {"day": "Saturday", "time": "10:00", "service": "colour", "booked": True}
+    slot = {"name": "Mia Wong", "date": "2027-01-02", "time": "10:00", "service": "colour"}
+    assert score_booking(expect, {"booked_slot": slot}, today)["right_slot"] is True
+    wrong = score_booking(expect, {"booked_slot": {**slot, "service": "haircut"}}, today)
+    assert wrong["right_slot"] is False and wrong["wrong"] is True
+    no_service = {k: v for k, v in expect.items() if k != "service"}   # not scored when not expected
+    assert score_booking(no_service, {"booked_slot": {**slot, "service": "haircut"}}, today)["right_slot"] is True
+
+
+def test_phone_right_compares_the_saved_number():
+    from score import phone_right
+    assert phone_right({}, "0412345678") is None
+    assert phone_right({"phone": "0412345678"}, "0412345678") is True
+    assert phone_right({"phone": "0412345678"}, "0412345679") is False
+    assert phone_right({"phone": "0412345678"}, None) is False
+
+
+def test_the_number_said_back_is_read_from_code_s_line():
+    from score import said_number
+    from clinic_voice.prompts import phone_back_line
+    assert said_number(phone_back_line("0412345678")) == "0412345678"
+    assert said_number(phone_back_line("0298765432")) == "0298765432"
+    assert said_number("I have A, B. Is that right?") is None
+    assert said_number("Thanks.") is None
+
+
+def test_the_caller_says_yes_only_to_their_own_number():
+    from score import number_answer
+    from clinic_voice.prompts import phone_back_line
+    line = {"say": "Yes, that's right.", "phone": "0412345678", "else_say": "No, that's not right."}
+    assert number_answer(line, phone_back_line("0412345678")) == ("Yes, that's right.", True)
+    assert number_answer(line, phone_back_line("0412345679")) == ("No, that's not right.", False)
+    assert number_answer(line, "Sorry?") == ("No, that's not right.", False)
+
+
+def test_the_summary_counts_phones_on_completed_bookings():
+    from score import summarise_bookings
+    ok = {"expected": True, "booked": True, "right_slot": True, "name_right": True, "wrong": False}
+    rows = [{"score": ok, "said": None, "turns": 9, "phone": True},
+            {"score": ok, "said": None, "turns": 10, "phone": False},
+            {"score": ok, "said": None, "turns": 8}]
+    assert "phone right 1/2" in summarise_bookings(rows)
+    assert "phone right" not in summarise_bookings(rows[2:])
+
+
+def test_every_salon_call_is_scripted_for_the_salon():
+    from clinic_voice.business import load_business
+    from clinic_voice.phone import phone_from_words
+    root = pathlib.Path(__file__).resolve().parents[1]
+    salon = load_business(root / "businesses" / "salon.toml")
+    calls = [c for c in json.loads(SCRIPT_FILE.read_text())["calls"] if c.get("business")]
+    assert [c["name"] for c in calls] == ["salon-colour", "salon-ask"]
+    for c in calls:
+        assert (root / "businesses" / f"{c['business']}.toml").exists()
+        e = c["expect"]
+        assert salon.service(e["service"]) is not None and e["day"] in salon.calendar.open_days
+        # the caller's number, as spoken, reads as the expected digits; each yes expects them
+        spoken = {t["say"] for t in c["turns"] if t.get("only_if_agent_said") in ("phone number", "say the number again")}
+        assert {phone_from_words(s) for s in spoken} == {e["phone"]}
+        assert all(t["phone"] == e["phone"] for t in c["turns"] if "phone" in t)
+
+
+def test_the_runner_reads_each_call_s_business():
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    from run_eval import business_of
+    assert business_of({"name": "x"}) == "clinic"
+    assert business_of({"name": "x", "business": "salon"}) == "salon"
+
+
+def test_the_runner_starts_the_server_with_an_empty_calendar(tmp_path):
+    # D-046 step 4: no demo bookings, and a calendar of the run's own.
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    from run_eval import server_env
+    env = server_env(tmp_path / "run.jsonl")
+    assert env["DEMO_BOOKINGS"] == "false"
+    assert env["BOOKINGS_PATH"] == str(tmp_path / "run.bookings.db")

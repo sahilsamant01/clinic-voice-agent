@@ -2973,3 +2973,157 @@ nothing else; the clinic never asks). 897 tests pass. A breakage check of
 ("61" with 11 digits already becomes 0), so it was removed; and nothing
 showed the phone turn blocking code's own time reading, so a test was
 added. Then 21/21. No paid calls.
+
+## D-046 Services, step 4: the eval runs the salon too (2026-12-30)
+
+**Problem.** Steps 1 to 3 are tested with fake speech and a fake model.
+The scripted eval, the one test with real speech, real Deepgram and the
+real model, ran only the clinic and never scored a service or a phone.
+Nobody has seen how Deepgram writes a spoken phone number, and the phone
+reader depends on it.
+
+**Decision.**
+1. A scripted call may name its business (`"business": "salon"`; left
+   out, the clinic). run_eval.py runs the calls of the business it was
+   started for, then runs itself again for each other business with
+   BUSINESS_FILE set, so the calendar, scorer and server there all use
+   that business. Each business gets its own server, bookings file,
+   summary and latency report (one command, one section per business;
+   merging the numbers would mean passing them between processes).
+2. A call that expects a service is a right slot only with that service.
+3. Phone right or wrong is read from the run's own bookings file (logs/,
+   git-ignored, made-up callers), not the eval-state file, which keeps
+   only a code (step 3).
+4. An honest phone answer: a cued line with `"phone": "<digits>"` says
+   yes only if code said back exactly those digits, else its `else_say`
+   (as D-045 does for letters).
+5. Two salon calls. salon-colour names a colour up front, Saturday at
+   10, and gives the number as digit words. salon-ask asks for Thursday
+   without a service (the agent should ask), then "just a haircut", 2pm,
+   and the number with "oh" and "double". Both should book the right
+   service with the right number.
+6. Two paid checks, each asked first: five spoken numbers through
+   Deepgram (under 1 cent), then the full run (7 clinic + 2 salon calls,
+   about 14 cents).
+
+**Rejected.** Writing the phone digits into the eval-state file: it would
+break step 3's rule for one script, and the runner has the bookings file.
+A separate salon script and runner: two copies would drift apart.
+Skipping the Deepgram check: the full run has only two phone lines and
+costs 14 times as much.
+
+**Not in this change.** Fixes the runs may call for: each its own change.
+
+**Checked, free part (2026-12-30).** The two calls added to calls.json
+without touching the others' text; their audio made with `say` (46
+lines, free). Two script-check tests widened (10 lines): the first-name
+check now covers 5 two-word booking calls (was 3) and the phone cues; a
+"Is that right?" answer may carry a phone instead of letters. 7 new tests
+(service in the right slot, phone right, the digits read from code's
+line, the honest number answer, the phone summary, the salon calls'
+service, day and spoken numbers matching what they expect, each call's
+business). 904 tests pass. A breakage check of 7 faults in the scoring
+code and script: 7 caught. Known gap, as in D-045: the runner's own
+wiring (the second process, the honest phone line, the bookings-file
+lookup) has no unit test; the paid run is its test.
+
+**Checked, Deepgram numbers (2026-12-30, ~0.35 cents).** Five made-up
+numbers made with `say` (digit words in groups; "oh" and "double"; digits
+read aloud after "It's"; a landline after "My number is"; "triple"),
+streamed once each through Deepgram with the agent's settings (nova-3,
+smart_format), STT only. Deepgram wrote every one as a single run of
+digits ("0411234567."), doing "oh", "double" and "triple" itself; the
+phone reader read all 5 right. So the number words, "double" and
+"triple" in phone.py are a fallback, not the usual path. Clean `say`
+speech is the best case: a real line can still lose a digit, which the
+say-back and the second try are for.
+
+**Full run, 2026-12-30 (logs/eval-d046.out, ~14 cents): NOT VALID.**
+Groq refused one reply in each section for its per-minute token limit
+(HTTP 429), so by D-022 the accuracy and latency below are not quotable.
+What it still shows:
+- Clinic: completed 3/3, 0 wrong bookings, names 3/3, call-back line
+  2/2, call-backs saved 2/2 (reason 2/2, name 1/2: "Priyashah" again,
+  the known Deepgram follow-up). 0 model replies said booked. book-simple
+  excluded (its slot was a demo booking). The longer read-back ("a
+  standard consultation on ...") was answered and booked as before.
+- D-045 live for the first time: 5 letters said back, 3 right; both
+  wrong ones ("dan" for Jordan, "guyen" for Nguyen) got an honest no, and
+  both calls then ended right (Jordan Lee booked; Sam Nguyen's call-back
+  saved with the right name).
+- Salon, salon-colour: service named up front and kept (read-back "a
+  colour on Saturday 2 January at 10 am"); both spellings; the phone
+  asked, heard as "0412 345 678", said back right, and confirmed. The
+  caller's last "Yes, please." was the refused reply, so code, not
+  seeing the answer, dropped the read-back and booked nothing: the right
+  thing for code to do, and why the call shows "not booked".
+- Salon, salon-ask: the agent asked which service ("a haircut or
+  colour?"), as the note said. Thursday 2pm was a demo booking, so the
+  call was excluded and the script then ran off course (no phone step).
+- Latency: p50 about 1,040 ms (as before); p95 2,316 ms (clinic) and
+  2,749 ms (salon), from replies Groq took over 0.9 s to start (6 slow
+  retries in the clinic) and a queue p95 of 414 ms: Groq's side.
+- A runner bug found and fixed: the salon header printed twice.
+
+**Salon rerun, 2026-12-31 (logs/eval-d046-salon.out, ~4 cents): no Groq
+429 this time, but the date broke both calls, so still no valid result.**
+- salon-colour: today's demo bookings hold Saturday 11:00, and a colour
+  is two hours, so 10:00-12:00 overlaps it. The agent said 10 was taken
+  and offered 9am, noon or 3pm: right, by D-046 step 1. The scripted
+  caller can't pick another time, so no booking. The runner should have
+  excluded the call, but its free-slot check (`is_free` in run_eval.py,
+  used by `bookable`) ignores the service and checks one slot only: a
+  bug in this step (fixed below).
+- salon-ask: today is Thursday, so "Thursday" could mean today or next
+  week, and the agent rightly asked which. The script has no answer, so
+  the call went round that question to the end. The runner doesn't
+  treat "today's weekday" as unbookable either.
+- 0 model replies said booked; names right 2/2; p95 2,137 ms.
+
+**Runner fix, 2026-12-31: skip honestly, and start empty.**
+
+*What went wrong.* The salon rerun showed two gaps in the runner's "can
+this call book today?" check (`bookable`, with `is_free` in run_eval.py).
+It tested one slot and ignored the service, so a 2-hour colour at 10:00
+passed even though a demo booking held 11:00. And it didn't know that a
+weekday said on that same weekday makes the agent ask "today or next
+week?" (D-032), which no script can answer. Both calls ran, failed, and
+counted as "not booked" instead of being left out.
+
+*Fix 1: skip honestly.*
+- `free_for(calendar, expect)` in run_eval.py gives `bookable` a check
+  for the call's own service, so a long service must fit whole, as on a
+  real call. No service named: the business's first, so clinic scoring
+  doesn't change.
+- `bookable` leaves out a call whose day is today's weekday: "<Day> is
+  today: the agent asks which one (D-032)". "tomorrow" is never
+  affected. The "already taken" reason drops "(demo booking)": with an
+  empty calendar only an earlier call can hold the slot.
+
+*Fix 2: an eval-only empty calendar.*
+- A new setting `demo_bookings: bool = True`; when false the server
+  skips `seed_demo` at startup.
+- Only the runner turns it off (`DEMO_BOOKINGS=false` in `server_env`,
+  beside `BOOKINGS_PATH`). Normal starts and the recruiter demo keep the
+  demo bookings.
+- Why: demo bookings move with the date. Over the next 10 days only
+  Tuesday 5 January left both salon slots free, and the clinic's
+  book-simple call was left out the day before for the same reason. Now
+  a scripted call depends only on the weekday, holidays and the run's
+  own earlier calls.
+
+*What we give up.* The eval no longer runs into "that one's taken" by
+chance. The call tests cover that path on purpose (they book the taken
+slot themselves), so no coverage is lost.
+
+*Not chosen.* Re-recording the scripts at other times (costs Deepgram
+money and breaks again as dates move). Waiting for 5 January (works
+once).
+
+*Checked (free).* 907 tests pass (3 new, 1 replaced: "today's weekday
+means next week" became "is left out"; 2 pinned reason strings edited).
+Clinic texts: 40 of 40 unchanged against the step 3 baseline. Breakage
+check 7/7 (service ignored, service never looked up, runner keeps demo
+bookings, weekday not skipped, weekday compared by case, setting
+ignored, default flipped), files restored by md5. A valid salon run
+still needs a paid rerun (~4 cents), not on a Thursday or Saturday.

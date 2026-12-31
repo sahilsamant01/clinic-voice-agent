@@ -3015,10 +3015,11 @@ def test_scripted_first_name_lines_match_the_code():
         assert name.split()[0].lower() in spelled and name.split()[-1].lower() in spelled, c["name"]
         # D-045: or a re-spell line, cued by code's "spell it again" line
         again = spell_line(name, again=True) + spell_line(name, again=True, first=True)
-        assert all(t["only_if_agent_said"] == cue or t["only_if_agent_said"] in again
+        from clinic_voice.prompts import PHONE_AGAIN_LINE, PHONE_LINE   # D-046 step 4: the phone cues
+        assert all(t["only_if_agent_said"] == cue or t["only_if_agent_said"] in again + PHONE_LINE + PHONE_AGAIN_LINE
                    for t in c["turns"] if "only_if_agent_said" in t)
         checked += 1
-    assert checked == 3
+    assert checked == 5   # D-046 step 4: and the two salon calls
 
 
 # --- D-043 step 1: a call-back request is saved for the clinic team ---

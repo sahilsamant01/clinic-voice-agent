@@ -1,5 +1,5 @@
 {
-  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain. Booking calls spell the surname after giving the name (D-036); change-mind says \"double E\" as callers often do (D-038). D-042: two-word names spell the first name after the surname; only_if_agent_said: say the line only when the agent's last reply contains that text (the letters are said back only when the spelling changed the heard name). reason (D-043): the call-back reason the saved request should carry. After the call-back line code asks for the name and the surname's spelling; the cued lines answer \"spell your surname\" or \"spell your name\" (a name heard as one word is spelled whole).",
+  "_about": "Scripted callers for the latency run (D-012). Made-up lines and names only. interrupt_after_ms: start this turn while the agent's previous reply has played this long (a barge-in), instead of waiting for it to finish. Voices are macOS `say` voices. expect: booking details the call should end with (D-021): day is a weekday or 'tomorrow'; null = never said; a missing key is not scored. booked: the call should end with that slot booked (true) or nothing booked (false), D-026; said: a phrase one of the agent's replies must contain. Booking calls spell the surname after giving the name (D-036); change-mind says \"double E\" as callers often do (D-038). D-042: two-word names spell the first name after the surname; only_if_agent_said: say the line only when the agent's last reply contains that text (the letters are said back only when the spelling changed the heard name). reason (D-043): the call-back reason the saved request should carry. business (D-046 step 4): the business file the call is for (left out: the clinic); service and phone: what the booking must carry. phone on a cued line: say yes only if the agent said back exactly those digits, else else_say. After the call-back line code asks for the name and the surname's spelling; the cued lines answer \"spell your surname\" or \"spell your name\" (a name heard as one word is spelled whole).",
   "gap_ms": 1200,
   "pause_between_calls_s": 30,
   "calls": [
@@ -92,6 +92,44 @@
       {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "lee", "else_say": "No, that's not right."},
       {"say": "No, make it two thirty."},
       {"say": "Yes."}
+    ]},
+    {"name": "salon-colour", "business": "salon", "voice": "Karen", "expect": {"name": "Mia Wong", "day": "Saturday", "time": "10:00", "service": "colour", "phone": "0412345678", "booked": true}, "turns": [
+      {"say": "Hi, I'd like to book a colour, please."},
+      {"say": "Saturday morning, if you can."},
+      {"say": "Ten o'clock would be great."},
+      {"say": "My name is Mia Wong."},
+      {"say": "W, O, N, G."},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "wong", "else_say": "No, that's not right."},
+      {"say": "W, O, N, G.", "only_if_agent_said": "spell your surname one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "wong", "else_say": "No, that's not right."},
+      {"say": "M, I, A."},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "mia", "else_say": "No, that's not right."},
+      {"say": "M, I, A.", "only_if_agent_said": "spell your first name one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "mia", "else_say": "No, that's not right."},
+      {"say": "Zero four one two, three four five, six seven eight.", "only_if_agent_said": "phone number"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "phone": "0412345678", "else_say": "No, that's not right."},
+      {"say": "Zero four one two, three four five, six seven eight.", "only_if_agent_said": "say the number again"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "phone": "0412345678", "else_say": "No, that's not right."},
+      {"say": "Yes, please."}
+    ]},
+    {"name": "salon-ask", "business": "salon", "voice": "Rishi", "expect": {"name": "Tom Baker", "day": "Thursday", "time": "14:00", "service": "haircut", "phone": "0411234567", "booked": true}, "turns": [
+      {"say": "Hi, could I book in for Thursday?"},
+      {"say": "Just a haircut, thanks."},
+      {"say": "Two in the afternoon, please."},
+      {"say": "My name is Tom Baker."},
+      {"say": "B, A, K, E, R."},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "baker", "else_say": "No, that's not right."},
+      {"say": "B, A, K, E, R.", "only_if_agent_said": "spell your surname one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "baker", "else_say": "No, that's not right."},
+      {"say": "T, O, M."},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "tom", "else_say": "No, that's not right."},
+      {"say": "T, O, M.", "only_if_agent_said": "spell your first name one letter"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "letters": "tom", "else_say": "No, that's not right."},
+      {"say": "Oh four double one, two three four, five six seven.", "only_if_agent_said": "phone number"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "phone": "0411234567", "else_say": "No, that's not right."},
+      {"say": "Oh four double one, two three four, five six seven.", "only_if_agent_said": "say the number again"},
+      {"say": "Yes, that's right.", "only_if_agent_said": "Is that right?", "phone": "0411234567", "else_say": "No, that's not right."},
+      {"say": "Yes, please."}
     ]}
   ]
 }

@@ -40,3 +40,24 @@ def test_empty_key_fails_at_startup(monkeypatch):
     with pytest.raises(ValidationError) as exc:
         Settings(_env_file=None)
     assert "deepgram_api_key" in str(exc.value)
+
+
+def test_demo_bookings_can_be_turned_off(fake_keys, tmp_path, monkeypatch):
+    # D-046 step 4: the scripted eval starts with an empty calendar;
+    # every other start keeps the demo bookings.
+    from clinic_voice.appointments import Appointments
+    from clinic_voice.config import get_settings
+    monkeypatch.setenv("LATENCY_LOG_PATH", str(tmp_path / "l.jsonl"))
+    for flag, seeded in (("false", False), (None, True)):
+        db = tmp_path / f"{flag}.db"
+        monkeypatch.setenv("BOOKINGS_PATH", str(db))
+        if flag:
+            monkeypatch.setenv("DEMO_BOOKINGS", flag)
+        else:
+            monkeypatch.delenv("DEMO_BOOKINGS", raising=False)
+        get_settings.cache_clear()
+        with TestClient(app):
+            pass
+        count = Appointments(db)._db.execute("SELECT COUNT(*) FROM bookings").fetchone()[0]
+        assert (count > 0) == seeded, (flag, count)
+    get_settings.cache_clear()
