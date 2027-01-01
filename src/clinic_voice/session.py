@@ -76,7 +76,7 @@ from clinic_voice.recorder import FrameStats, RecordingTooLong, WavRecorder
 from clinic_voice.stt import SttError, Transcript
 from clinic_voice.tts import Flushed, TtsError
 from clinic_voice.vad import infer_summary
-from clinic_voice.turn import SilenceHeld, SpeechResumed, SpeechStarted, TurnConfig, TurnDetector, TurnEnded
+from clinic_voice.turn import SilenceHeld, SpeechResumed, SpeechStarted, TurnConfig, TurnDetector, TurnEnded, words_sound
 
 log = logging.getLogger("clinic_voice")
 
@@ -93,6 +93,12 @@ FLUSH_TIMEOUT_S = 5.0
 COVER_TOLERANCE_S = 0.05
 MAX_RECONNECTS = 2        # D-039: per call, so a bad network can't run up a bill
 AUDIO_KEPT_S = 30.0       # D-039: recent audio kept for a new stream (~1 MB)
+
+
+def end_summary(end_waits: dict[str, list[int]]) -> dict[str, str]:
+    """D-054, for the call summary: per kind of turn end, how many turns
+    and the middle wait (ms from speech end to turn end)."""
+    return {k: f"{len(v)}@{sorted(v)[len(v) // 2]}ms" for k, v in end_waits.items() if v}
 
 # WebSocket close codes (RFC 6455)
 CLOSE_NORMAL = 1000
@@ -260,6 +266,8 @@ class CallSession:
             barge_in_min_speech_s=settings.barge_in_min_speech_ms / 1000,
         ))
         self.turn_number = 0
+        self.pause_sound: tuple[float, str] | None = None  # D-054: (pause start, done/more/spell/base)
+        self.end_waits: dict[str, list[int]] = {"done": [], "more": [], "spell": [], "base": []}  # D-054: ms
         self.final_texts: list[str] = []  # finals since the last turn was sent
         self.heard_words: list[tuple[str, float]] = []  # D-030: every final word and its confidence
         self.name_conf: float | None = None             # D-030: how sure Deepgram was of the name
@@ -419,9 +427,9 @@ class CallSession:
             self.recorder.close()
             log.info(
                 "call ended id=%s path=%s audio_s=%.2f turns=%d early_finalizes=%d replies_cancelled=%d "
-                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d code_answers=%d rate_limits=%d hedges=%d hedge_wins=%s stt_behind=%d late_dropped=%d stt_reconnects=%d resent_s=%.1f groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
+                "booking=%s barge_ins=%d rejected=%s empty_retries=%d plain_fallbacks=%d code_dates=%d code_times=%d code_answers=%d ends=%s rate_limits=%d hedges=%d hedge_wins=%s stt_behind=%d late_dropped=%d stt_reconnects=%d resent_s=%.1f groq=%s pauses=%s speech_during_playback=%d speculation=%s frames=%s stt=%s tts=%s vad_infer_ms=%s close=%s",
                 self.call_id, path, self.recorder.seconds, self.turn_number,
-                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.code_answers, self.rate_limits, self.llm.hedges, self.llm.hedge_wins, self.stt_behind, self.late_dropped, self.stt_reconnects, self.resent_s, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
+                self.early_finalizes, self.replies_cancelled, self.booking.summary(), self.barge_ins, self.rejected, self.empty_retries, self.plain_fallbacks, self.code_dates, self.code_times, self.code_answers, end_summary(self.end_waits), self.rate_limits, self.llm.hedges, self.llm.hedge_wins, self.stt_behind, self.late_dropped, self.stt_reconnects, self.resent_s, groq_summary(self.groq_times), self.pauses.summary(), self.speech_during_playback, self.guesses,
                 self.stats.summary(), self.stt.lag_summary(), self.tts_summary or "off",
                 infer_summary(self.vad.infer_ms), self.close_reason,
             )
@@ -465,6 +473,7 @@ class CallSession:
                "phone": b.phone_result,   # D-046 step 3: "given"/"missing"/None, never the digits
                "groq_times": self.groq_times,  # D-033: ms only
                "hedges": self.llm.hedges, "hedge_wins": self.llm.hedge_wins,  # D-053
+               "end_waits": self.end_waits,  # D-054: ms from speech end to turn end, by kind
                "stt_behind": self.stt_behind,          # D-039
                "stt_reconnects": self.stt_reconnects,  # D-039
                # D-043: the call-back request written for the clinic team
@@ -560,6 +569,11 @@ class CallSession:
         # is logged at the clock time that audio arrived, not now.
         self.latency.mark(self.call_id, n, Event.SPEECH_END, at=self._clock_at(event.speech_end_s))
         self.latency.mark(self.call_id, n, Event.TURN_END)
+        sound = self.pause_sound
+        kind = sound[1] if sound and abs(sound[0] - event.speech_end_s) < 1e-6 else "base"
+        self.pause_sound = None
+        self.end_waits[kind].append(round((event.decided_at_s - event.speech_end_s) * 1000))
+        log.info("turn %d end=%s wait=%dms", n, kind, round(event.wait_s * 1000))  # D-054: codes only
         await self._send({"type": "vad", "speaking": False, "turn": n})
 
         if self.waiting:  # previous turn still has no text: stop waiting for it
@@ -662,6 +676,25 @@ class CallSession:
             await self._go_ahead(turn.number)
 
     # --- replies (D-009) --------------------------------------------------
+
+    def _pick_pause_wait(self) -> None:
+        """D-054: a final arrived. If the caller is mid-pause and the finals
+        cover everything they said, the words choose this pause's silence
+        wait: shorter if they sound finished, longer if they trail off or
+        answer code's spelling or phone question (letters and digits come
+        with pauses), the usual wait otherwise."""
+        pause_s = self.detector.pause_started_s
+        if pause_s is None or not self._covered(pause_s):
+            return
+        s = self.settings
+        if self.booking.spelling_answered() or self.booking.phone_answered():
+            kind, ms = "spell", s.turn_more_ms
+        else:
+            sound = words_sound(" ".join(self.final_texts))
+            kind, ms = {"done": ("done", s.turn_done_ms),
+                        "more": ("more", s.turn_more_ms)}.get(sound, ("base", s.turn_silence_ms))
+        self.detector.set_pause_wait(ms / 1000)
+        self.pause_sound = (pause_s, kind)
 
     def _maybe_start_guess(self) -> None:
         """A final arrived. If the caller is mid-pause and the finals now
@@ -1492,6 +1525,7 @@ class CallSession:
         if self.suspect and t.text:  # echo guard: judge the words so far (D-019)
             await self._decide(" ".join([*self.final_texts, self.latest_interim]).strip(), final=False)
         if t.is_final:
+            self._pick_pause_wait()
             self._maybe_start_guess()
         # An empty final still counts: it can be the one that covers
         # speech_end (the words came in an earlier final).

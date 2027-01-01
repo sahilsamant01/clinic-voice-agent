@@ -524,3 +524,17 @@ async def test_a_call_the_server_ends_as_busy_is_reported_not_a_crash(monkeypatc
     assert ended == "service busy"
     assert len(lines) <= 1        # nothing more is said once the server has gone
     assert run_eval.stops_the_run(ended)
+
+
+from score import end_wait_report  # noqa: E402
+
+
+def test_turn_end_waits_are_reported_by_kind():
+    # D-054: n, middle and worst wait per kind; a kind with no turns shows n=0.
+    out = end_wait_report({"done": [360, 380, 340], "base": [500]})
+    lines = out.splitlines()
+    assert lines[0].startswith("turn-end wait by kind (D-054)")
+    assert "done" in lines[1] and "n=3" in lines[1] and "p50=360" in lines[1] and "max=380" in lines[1]
+    assert "more" in lines[2] and "n=0" in lines[2]
+    assert "spell" in lines[3] and "n=0" in lines[3]
+    assert "base" in lines[4] and "n=1" in lines[4] and "p50=500" in lines[4]

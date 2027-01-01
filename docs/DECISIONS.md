@@ -3581,3 +3581,88 @@ bug, to fix). Salon calls not run. Results from the 4 finished calls:
   310-700 ms Groq + ~260 ms speech start.
 - So: much better, close to the 1.2 s target, but a small sample (4
   calls) on a night Groq didn't stall; D-053's case was barely tested.
+
+## D-054 Let the caller's words decide how long the silence wait is (2027-01-01)
+
+**Problem.** Every turn waited a flat 500 ms of silence before ending
+(D-005). In the 2027-01-01 run the 5 turns over 1.1 s all spent ~520 ms
+there: the biggest fixed piece of turn time. Usually the words are known
+well before then: code asks Deepgram for the text at 100 ms of silence
+(D-014) and the final came ~190-230 ms later (that run's Deepgram
+figures), so ~150 ms of every turn was spent waiting with the reply's
+input already in hand. A flat wait also splits a sentence when the caller
+pauses longer than 500 ms mid-thought (open problem 5, seen in D-011 and
+D-012), and D-036 noted a slow speller's pauses can split the letters.
+
+**Decision.** Once Deepgram's final text covers everything said up to the
+start of the current pause (the same check the hidden reply uses, D-015),
+code picks that pause's silence wait from the words:
+- **Unfinished, 900 ms (`turn_more_ms`):** the text ends with a comma, a
+  dash or "...", or its last word is a filler ("um", "uh", "er", "hmm"...)
+  or a connecting word ("and", "or", "but", "so", "because", "like",
+  "the", "a", "an", "at", "for", "to", "on", "with", "my"). A filler
+  counts even before a question mark ("Um?"). A connecting word doesn't:
+  "What's it for?" is finished. (The draft had connecting words first
+  too; a question ending on "for" or "to" is common in booking calls, so
+  a question mark wins over them.)
+- **Spelling or phone answer, 900 ms:** the turn answers code's request
+  for letters or a number (D-036, D-046), whatever the words.
+- **Finished, 350 ms (`turn_done_ms`):** otherwise, if the text ends with
+  `.`, `?` or `!`.
+- **Otherwise, or no text yet:** 500 ms as before (`turn_silence_ms`).
+
+How it works: the detector (turn.py) gets `set_pause_wait` for the current
+pause; every new pause starts again with the usual wait. A wait already
+passed when the text arrives ends the turn at the next 32 ms audio window.
+The word lists and `words_sound` sit in turn.py. Setting both new values
+to 500 turns it all off; `turn_done_ms` must be above the early text
+request (100 ms), or settings refuse to load.
+
+**Logged (codes only, never words).** Each turn logs `turn N
+end=done|more|spell|base wait=Nms`; the call summary has `ends=` (count and
+middle wait per kind); the eval state keeps the real waits (speech end to
+turn end, ms), and run_eval.py prints "turn-end wait by kind (D-054)",
+as the audio-path rule asks.
+
+**Expected effect (estimate).** Most turns end ~150 ms sooner: on the
+2027-01-01 numbers p95 ~1,239 -> ~1,090 ms (under the 1.2 s target) and
+p50 ~890 -> ~740 ms. Sentences that stop on a connecting word, and slow
+spelling, aren't split.
+
+**Trade-off.** A caller who pauses 350-500 ms after a finished-sounding
+sentence and then carries on ("Wednesday works. ... Thanks.") is now split
+where before they weren't; the barge-in rules (D-011) stop the agent and
+the second half becomes its own turn. The test voices never pause
+350-500 ms inside a line (offline check of all 180 clips: 263 of 271
+pauses under 250 ms, 7 at 250-350 ms, 1 over 500 ms). Real people often
+do, so only a live run on real speech shows how often. A question ending
+on "in" ("Can you fit me in?") is finished; "I think so." waits 900 ms
+(a rare 400 ms lost).
+
+**Not chosen.** A shorter flat wait for every turn (splits every slow
+speaker). Asking the model whether the caller is done (a Groq request on
+every pause). A trained end-of-turn model (a new dependency and more
+delay, for a first step).
+
+**Checked.** 1,017 tests pass. New: detector tests (the pause's wait is
+used, a long pause stays one turn, a wait already passed ends at the next
+window, every new pause and turn starts with the usual wait, a zero wait
+is refused, the early text request still comes first), 19 word cases,
+session tests (finished words end at 360 ms in 20 ms test windows, "...
+and" keeps a 600 ms pause in one turn and the off switch splits it, "Um."
+waits 900 ms, no text in time keeps 500 ms, spelling and phone answers
+get 900 ms, no wait before the text covers the pause, no words logged),
+the settings check and the eval report. The old socket tests run with
+D-054 off (both waits 500 ms), as they do with the echo guard: their
+600 ms gaps would otherwise join turns. Clinic text baseline: 44 texts, 0
+changed. Breakage check, one fault at a time: the first run missed 3 of
+its first 4 faults, then stopped on a typo in the check script (files
+restored). The misses showed the wait was cleared in three places (speech
+resuming, a new pause, the turn ending) where one covers all, and a guard
+against setting it outside a pause was redundant for the same reason: now
+only a new pause clears it, and the guard went. Re-run of the 13 faults
+left: 12 caught; the miss was a weak test ("Can you fit me in?" tests
+nothing, as "in" isn't a connecting word), replaced with "What's it
+for?", which catches it. So 13 of 13. Files restored by md5; data/
+unchanged.
+The live effect needs a paid scripted run (ask first).

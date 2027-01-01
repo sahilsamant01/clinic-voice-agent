@@ -226,6 +226,23 @@ GROQ_PARTS = {"queue": "Groq's queue", "total": "Groq writing (prompt + completi
               "net": "network and the rest"}
 
 
+END_KINDS = (("done", "sounded finished"), ("more", "trailed off"),
+             ("spell", "letters or number"), ("base", "usual wait"))
+
+
+def end_wait_report(end_waits: dict[str, list[int]]) -> str:
+    """D-054: how long turns waited in silence before ending, by what the
+    words sounded like. ms from the end of speech to the turn's end."""
+    lines = ["turn-end wait by kind (D-054), ms after speech end:"]
+    for kind, label in END_KINDS:
+        ms = end_waits.get(kind) or []
+        if ms:
+            lines.append(f"  {kind:<6}{label:<20}n={len(ms):<4}p50={percentile(ms, 50):.0f}  max={max(ms)}")
+        else:
+            lines.append(f"  {kind:<6}{label:<20}n=0")
+    return "\n".join(lines)
+
+
 def groq_report(rows: list[dict]) -> str:
     """D-033: where the model's time went, over every reply of the run.
     rows: one dict per reply (ms, None where missing), from each call's

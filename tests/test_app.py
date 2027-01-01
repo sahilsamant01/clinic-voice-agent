@@ -83,3 +83,13 @@ def test_each_test_gets_its_own_files(fake_keys, tmp_path):
     s = get_settings()
     assert s.bookings_path == tmp_path / "bookings.db"
     assert s.latency_log_path == tmp_path / "latency.jsonl"
+
+
+def test_the_finished_wait_must_outlast_the_early_text_request(fake_keys):
+    # D-054: the words are asked for at early_finalize_ms; a shorter wait
+    # would end every turn before they could count.
+    with pytest.raises(ValidationError, match="turn_done_ms"):
+        Settings(_env_file=None, turn_done_ms=100, early_finalize_ms=100)
+    s = Settings(_env_file=None, turn_done_ms=101, early_finalize_ms=100)
+    assert (s.turn_done_ms, s.turn_more_ms) == (101, 900)
+    assert Settings(_env_file=None).turn_done_ms == 350

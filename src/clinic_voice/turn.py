@@ -22,10 +22,43 @@ While the agent is talking (`agent_has_floor`, set by the session) speech
 must last barge_in_min_speech_s instead of min_speech_s before it counts:
 a short "mm", a cough or a blip of the agent's own echo should not cut the
 agent off (D-011).
+
+The silence wait can change per pause (D-054): once the caller's words for
+the pause are known, the session calls set_pause_wait with a shorter wait
+(the words sound finished) or a longer one (they trail off). It lasts only
+for that pause: every new pause starts again with the usual wait.
 """
 
 from dataclasses import dataclass
 from enum import Enum, auto
+
+# D-054: the words that leave a sentence unfinished when they come last.
+# Fillers count even before a question mark ("Um?"); connecting words only
+# before other endings, so "Can you fit me in?" still sounds finished.
+FILLERS = frozenset({"um", "umm", "uh", "uhh", "uhm", "er", "erm", "hmm", "mm"})
+CONNECTORS = frozenset({"and", "or", "but", "so", "because", "like", "the", "a", "an",
+                        "at", "for", "to", "on", "with", "my"})
+TRAILING = (",", "-", "\u2013", "\u2014", "...", "\u2026")
+
+
+def words_sound(text: str) -> str | None:
+    """D-054: "more" if the words trail off (a comma, dash or "..." at the
+    end, or a filler or connecting word last), "done" if they end a
+    sentence (. ? !), None if neither (no punctuation, or no words)."""
+    text = text.strip()
+    if not text:
+        return None
+    parts = text.split()
+    last = parts[-1].strip(".,?!;:\"'\u2013\u2014\u2026-").casefold()
+    if text.endswith(TRAILING) or last in FILLERS:
+        return "more"
+    if text.endswith("?"):
+        return "done"
+    if last in CONNECTORS:
+        return "more"
+    if text.endswith((".", "!")):
+        return "done"
+    return None
 
 
 @dataclass(frozen=True)
@@ -72,6 +105,7 @@ class TurnEnded:
     speech_start_s: float
     speech_end_s: float  # end of the last speech audio: latency starts HERE
     decided_at_s: float  # when we were sure (speech_end_s + ~silence_s)
+    wait_s: float = 0.5  # D-054: the silence wait this pause used
 
 
 TurnEvent = SpeechStarted | SilenceHeld | SpeechResumed | TurnEnded
@@ -91,6 +125,7 @@ class TurnDetector:
         self._speech_start_s = 0.0
         self._quiet_since_s = 0.0
         self._early_sent = False  # SilenceHeld at most once per pause
+        self._pause_wait_s: float | None = None  # D-054: this pause's wait, if the words set one
         self.agent_has_floor = False  # set by the session before each window
 
     def feed(self, prob: float, window_end_s: float, window_s: float) -> TurnEvent | None:
@@ -114,6 +149,7 @@ class TurnDetector:
             if prob < c.end_threshold:
                 self._quiet_since_s = window_start_s
                 self._early_sent = False
+                self._pause_wait_s = None  # every pause starts with the usual wait (D-054)
                 self.state = State.ENDING
                 return self._check_ending(window_end_s)
 
@@ -135,6 +171,14 @@ class TurnDetector:
         the turn has not ended yet; otherwise None (D-015)."""
         return self._quiet_since_s if self.state is State.ENDING else None
 
+    def set_pause_wait(self, wait_s: float) -> None:
+        """D-054: use this silence wait for the current pause only. A wait
+        already passed ends the turn at the next quiet window; one set while
+        the caller is talking is dropped when their next pause starts."""
+        if wait_s <= 0:
+            raise ValueError("need wait_s > 0")
+        self._pause_wait_s = wait_s
+
     def _check_pending(self, now_s: float) -> SpeechStarted | None:
         c = self.config
         needed = c.barge_in_min_speech_s if self.agent_has_floor else c.min_speech_s
@@ -145,12 +189,14 @@ class TurnDetector:
 
     def _check_ending(self, now_s: float) -> SilenceHeld | TurnEnded | None:
         quiet_for = now_s - self._quiet_since_s
-        if quiet_for >= self.config.silence_s - 1e-9:
+        wait_s = self._pause_wait_s if self._pause_wait_s is not None else self.config.silence_s
+        if quiet_for >= wait_s - 1e-9:
             self.state = State.SILENT
             return TurnEnded(
                 speech_start_s=self._speech_start_s,
                 speech_end_s=self._quiet_since_s,
                 decided_at_s=now_s,
+                wait_s=wait_s,
             )
         if self.config.early_s and not self._early_sent and quiet_for >= self.config.early_s - 1e-9:
             self._early_sent = True

@@ -21,7 +21,7 @@ filled by code (D-023).
 Pipeline, one call = one WebSocket (`/ws/audio`):
 
     mic (AudioWorklet, 16 kHz, 20 ms frames)
-      -> Silero VAD (turn.py: start/end of speech, 500 ms silence = turn over)
+      -> Silero VAD (turn.py: start/end of speech; silence wait 350/500/900 ms by the words, D-054)
       -> Deepgram Nova-3 streaming STT (Finalize sent early, at 100 ms quiet)
       -> hidden reply starts on final text during the pause (D-015)
       -> Groq qwen3.8-27b, streamed (last 10 turns); empty reply retried once
@@ -84,7 +84,10 @@ its first sentence while the rest is written (~50-100 ms at p50).
    up, staying quiet through a reply; expect "ducked" lines in the log.
    Risk: a short real reply made of the agent's own words counts as echo.
 4. Greeting at 1 s wait not yet confirmed on Bluetooth headphones.
-5. A pause longer than 500 ms splits a sentence into two turns.
+5. A pause longer than 500 ms splits a sentence into two turns. D-054:
+   words that trail off ("and", "um", a comma) or spelling and phone
+   answers now wait 900 ms; finished words end at 350 ms, so a 350-500 ms
+   pause after a finished sentence now splits. Not yet seen live.
 6. STT mishears names ("Sam Nguyen" -> "Sam Gooyan", "Priya Shah" -> "Priyasha").
    The agent forgot to ask for a name after the caller changed topic:
    booking state must live in code (B3/B4).
@@ -297,8 +300,17 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
      breakage 3/3. p95 1,239 ms over 40 turns
      (was 2,235); 4 turns over 1.2 s; Groq had no stalls that night.
      Still to do: rerun off-topic, short-answers and the salon calls
-     when Groq's quota is back (the 10:00 salon rerun will likely find
-     no quota).
+     when Groq's quota is back. (The salon rerun did run, 2027-01-01:
+     valid, 2/2 booked, p95 1,147 ms; committed as e7f4f0d.)
+   - (Done, D-054.) latency step 3: the silence wait follows the words.
+     Once the final text covers the pause: 350 ms if it sounds finished
+     (. ? !), 900 ms if it trails off (comma, dash, "...", a filler or a
+     connecting word last) or answers code's spelling or phone question,
+     else 500 ms. Settings turn_done_ms / turn_more_ms (both 500 = off).
+     Logs "turn N end=done|more|spell|base"; run_eval.py prints the wait
+     by kind. 1,017 tests; breakage 13/13. Expected p95 ~1,090 ms. Next:
+     a paid scripted run (~14 cents, ask first) to measure it, with the
+     calls Groq's quota cut off (off-topic, short-answers).
    D-045: a spelling with 2+ letters of the heard word missing (in
    order, nothing else changed) is asked again once; the second try goes
    to the read-back. The scripted caller now says no to wrong letters

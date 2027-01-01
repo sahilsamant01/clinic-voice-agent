@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     turn_end_threshold: float = 0.35
     turn_min_speech_ms: int = Field(default=150, ge=0)
     turn_silence_ms: int = Field(default=500, gt=0)
+    # D-054: once the words for a pause are known, the wait for that pause
+    # is shorter if they sound finished, longer if they trail off or answer
+    # code's spelling or phone question. Both at turn_silence_ms = off.
+    turn_done_ms: int = Field(default=350, gt=0)
+    turn_more_ms: int = Field(default=900, gt=0)
     # Ask Deepgram for final text after this much quiet, during the wait
     # (D-008). 0 = off (only ask when the turn has ended).
     early_finalize_ms: int = Field(default=100, ge=0)  # D-014 (was 200, D-008)
@@ -103,6 +108,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _own_bookings(self) -> "Settings":
+        if self.turn_done_ms <= self.early_finalize_ms:
+            # D-054: the text is asked for at early_finalize_ms; a shorter
+            # wait would end every turn before the words could count.
+            raise ValueError("need turn_done_ms > early_finalize_ms")
         if self.bookings_path is None:
             self.bookings_path = business.bookings_file(business.BUSINESS_FILE)
         return self

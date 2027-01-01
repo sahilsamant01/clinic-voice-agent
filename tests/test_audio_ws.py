@@ -319,6 +319,8 @@ def client(tmp_path, monkeypatch, stt, vad, llm, tts, request):
     monkeypatch.setenv("ECHO_GUARD", "false")        # barge-in tests expect the immediate stop (D-011)
     monkeypatch.setenv("LLM_JSON_REPLY", "false")    # history tests expect plain replies (D-021)
     monkeypatch.setenv("CLINIC_NOTE", "false")       # history tests expect no note at the end (D-024)
+    monkeypatch.setenv("TURN_DONE_MS", "500")        # turn tests expect the flat 500 ms wait; D-054's tests switch it on
+    monkeypatch.setenv("TURN_MORE_MS", "500")
     # Per-test settings: @pytest.mark.settings(early_finalize_ms=0)
     marker = request.node.get_closest_marker("settings")
     for name, value in (marker.kwargs if marker else {}).items():
@@ -3659,3 +3661,126 @@ def test_when_code_has_nothing_to_say_the_model_answers(client, cal, stt, vad, l
     assert "turn 2 code answer: nothing to say; model replies" in caplog.text
     assert caplog.text.count("turn 2 spelled=") == 1 and caplog.text.count("turn 2 facts") == 1
     assert "code_answers=0" in caplog.text
+
+
+# --- D-054: the words choose how long the silence wait is ---
+
+D54 = dict(turn_done_ms=350, turn_more_ms=900, eval_state_path="EVAL_TMP")
+HELD_AT = 36   # frames: speech ends at 30 (0.6 s); the early text request goes at 35 (100 ms of quiet)
+
+
+def _paused_call(client, probs, settle=(HELD_AT,), last_turn=1):
+    """Stream the call, pausing 0.2 s of real time after each frame in
+    `settle` so the early text reaches the session before the wait runs out
+    (the test sends audio far faster than real time)."""
+    with connect(client) as ws:
+        ws.send_text(START)
+        greeting_heard(ws)
+        sent = 0
+        for stop in [*settle, len(probs)]:
+            for i in range(sent, stop):
+                ws.send_bytes(tone_frame(i))
+            sent = stop
+            time.sleep(0.2)
+        msgs = receive_until(ws, lambda m: m["type"] == "reply_done" and m["turn"] == last_turn)
+        assert hang_up(ws) == 1000
+    return msgs
+
+
+def _end_waits(tmp_path):
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    return row["end_waits"]
+
+
+@pytest.mark.settings(**D54)
+def test_finished_words_end_the_turn_after_350_ms(client, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me for Thursday."}
+    _paused_call(client, vad["probs"])
+    assert "turn 1 end=done wait=350ms" in caplog.text
+    # quiet from 0.60 s; 20 ms windows: the first at or past 350 ms ends at 0.96 s
+    assert _end_waits(tmp_path) == {"done": [360], "more": [], "spell": [], "base": []}
+    assert "ends={'done': '1@360ms'}" in caplog.text
+    assert "Thursday" not in caplog.text            # codes and numbers only, never words
+
+
+TRAILING_PAUSE = [0.0] * 5 + [0.9] * 25 + [0.0] * 30 + [0.9] * 15 + [0.0] * 30   # a 600 ms pause mid-sentence
+
+
+@pytest.mark.settings(**D54)
+def test_words_that_trail_off_keep_a_long_pause_in_the_same_turn(client, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = TRAILING_PAUSE
+    stt.kwargs = {"final_on_finalize": ["Book me for Thursday and", "at ten."]}
+    msgs = _paused_call(client, vad["probs"], settle=(HELD_AT, 81))
+    assert [m["text"] for m in msgs if m["type"] == "turn"] == ["Book me for Thursday and at ten."]
+    assert "turn 1 end=done wait=350ms" in caplog.text and "turn 2" not in caplog.text
+    assert llm["made"][0].calls[-1][-1] == {"role": "user", "content": "Book me for Thursday and at ten."}
+
+
+@pytest.mark.settings(**{**D54, "turn_done_ms": 500, "turn_more_ms": 500})
+def test_both_waits_at_500_ms_is_the_old_flat_wait(client, stt, vad, llm, tmp_path, caplog):
+    # The off switch: the same 600 ms pause splits the sentence, as before D-054.
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = TRAILING_PAUSE
+    stt.kwargs = {"final_on_finalize": ["Book me for Thursday and", "at ten."]}
+    msgs = _paused_call(client, vad["probs"], settle=(HELD_AT, 81), last_turn=2)
+    assert [m["text"] for m in msgs if m["type"] == "turn"] == ["Book me for Thursday and", "at ten."]
+    assert "turn 1 end=more wait=500ms" in caplog.text
+
+
+@pytest.mark.settings(**D54)
+def test_a_filler_waits_900_ms_for_more(client, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = [0.0] * 5 + [0.9] * 25 + [0.0] * 60
+    stt.kwargs = {"final_on_finalize": "Um."}
+    _paused_call(client, vad["probs"])
+    assert "turn 1 end=more wait=900ms" in caplog.text
+    assert _end_waits(tmp_path)["more"] == [900]
+
+
+@pytest.mark.settings(**D54)
+def test_no_text_in_time_keeps_the_usual_wait(client, stt, vad, llm, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="clinic_voice")
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": [None, "Book me for Thursday."]}   # the early request gets nothing
+    msgs = _paused_call(client, vad["probs"])
+    assert "turn 1 end=base wait=500ms" in caplog.text
+    assert _end_waits(tmp_path)["base"] == [500]
+    assert [m["text"] for m in msgs if m["type"] == "turn"] == ["Book me for Thursday."]
+
+
+def _picker(text, covered=True, spelling=False, phone=False, done_ms=350, more_ms=900):
+    """A stand-in with just what _pick_pause_wait reads, and a detector mid-pause."""
+    from types import SimpleNamespace
+    from clinic_voice.session import CallSession
+    from clinic_voice.turn import TurnConfig, TurnDetector
+    detector = TurnDetector(TurnConfig(early_s=0))
+    for i in range(1, 7):
+        detector.feed(0.9 if i <= 5 else 0.0, i * 0.1, 0.1)   # speech, then quiet from 0.5 s
+    stub = SimpleNamespace(
+        detector=detector, final_texts=[text], pause_sound=None,
+        settings=SimpleNamespace(turn_done_ms=done_ms, turn_more_ms=more_ms, turn_silence_ms=500),
+        booking=SimpleNamespace(spelling_answered=lambda: spelling, phone_answered=lambda: phone),
+        _covered=lambda s: covered)
+    CallSession._pick_pause_wait(stub)
+    return stub
+
+
+@pytest.mark.parametrize("text, kw, kind, wait", [
+    ("Wednesday works.", {}, "done", 0.35),
+    ("For Thursday and", {}, "more", 0.9),
+    ("Hello", {}, "base", 0.5),
+    ("S h a h.", {"spelling": True}, "spell", 0.9),     # letters come with pauses, whatever the punctuation
+    ("0 4 1 2.", {"phone": True}, "spell", 0.9),        # so do digits
+])
+def test_the_words_pick_the_pause_wait(text, kw, kind, wait):
+    stub = _picker(text, **kw)
+    assert stub.pause_sound[0] == pytest.approx(0.5) and stub.pause_sound[1] == kind
+    assert stub.detector._pause_wait_s == pytest.approx(wait)
+
+
+def test_no_wait_is_picked_until_the_text_covers_the_pause():
+    stub = _picker("Wednesday works.", covered=False)
+    assert stub.pause_sound is None and stub.detector._pause_wait_s is None
