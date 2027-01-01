@@ -3128,6 +3128,23 @@ bookings, weekday not skipped, weekday compared by case, setting
 ignored, default flipped), files restored by md5. A valid salon run
 still needs a paid rerun (~4 cents), not on a Thursday or Saturday.
 
+**Salon rerun 2, 2027-01-01** (logs/eval-d046-salon2.out, ~4 cents):
+**VALID under D-022** (no Groq 429, no warnings), and both calls booked.
+- salon-colour: Mia Wong, a colour, Saturday 2 January 10:00. Details
+  OK, name right, number said back right (caller said yes), phone right,
+  booking completed.
+- salon-ask: the agent asked "a haircut or colour?", as it should. Tom
+  Baker, a haircut, Thursday 7 January 14:00. Details OK, name right,
+  number said back right (caller said yes), phone right, booking
+  completed.
+- Both callers spelled surname and first name. No letters read-back was
+  needed (0), so this run doesn't test D-045.
+- Summary: bookings 2/2, wrong bookings 0, 9 turns each; numbers said
+  back 2, right 2; 0 model replies said booked.
+- Turn latency p95 1,147 ms over 18 turns (target under 1,200: pass;
+  2,137 in the last rerun). Only 10 of the 18 turns waited for Groq, and
+  no second request (D-053) was sent. Two calls is a small sample.
+
 ## D-047 Tests never touch the real bookings (2026-12-31)
 
 **Problem.** One test, the health check in tests/test_app.py, started the

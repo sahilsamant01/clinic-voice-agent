@@ -344,9 +344,10 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    weekday as ambiguous. FIXED (runner fix, same day): the check uses the
    call's own service, today's weekday is left out (D-032), and the eval
    server starts with no demo bookings (DEMO_BOOKINGS=false, new setting
-   demo_bookings, default true). 907 tests pass; breakage 7/7. Next: a
-   paid salon rerun (~4 cents, ask first; not on a Thursday or Saturday),
-   then commit step 4.
+   demo_bookings, default true). 907 tests pass; breakage 7/7. Salon
+   rerun 2, 2027-01-01 (logs/eval-d046-salon2.out, ~4 cents): VALID, no
+   429. Both calls booked (2/2, 0 wrong); service, name and phone right
+   in both; 0 model replies said booked; p95 1,147 ms over 18 turns.
    Open choices for step 3: salon asks for a phone, clinic not
    (suggested). FIXED (D-047): tests get their own bookings file and
    latency log, and opening data/ in a test fails it.
