@@ -21,7 +21,7 @@ filled by code (D-023).
 Pipeline, one call = one WebSocket (`/ws/audio`):
 
     mic (AudioWorklet, 16 kHz, 20 ms frames)
-      -> Silero VAD (turn.py: start/end of speech; silence wait 350/500/900 ms by the words, D-054)
+      -> Silero VAD (turn.py: start/end of speech; silence wait 350/500/900 ms by the words, D-054/D-055)
       -> Deepgram Nova-3 streaming STT (Finalize sent early, at 100 ms quiet)
       -> hidden reply starts on final text during the pause (D-015)
       -> Groq qwen3.8-27b, streamed (last 10 turns); empty reply retried once
@@ -87,7 +87,9 @@ its first sentence while the rest is written (~50-100 ms at p50).
 5. A pause longer than 500 ms splits a sentence into two turns. D-054:
    words that trail off ("and", "um", a comma) or spelling and phone
    answers now wait 900 ms; finished words end at 350 ms, so a 350-500 ms
-   pause after a finished sentence now splits. Not yet seen live.
+   pause after a finished sentence now splits. Spelling and phone answers
+   wait 500 ms (D-055). "Wednesday works. Thanks." (576 ms pause) has
+   split in every run since the baseline, D-054 or not.
 6. STT mishears names ("Sam Nguyen" -> "Sam Gooyan", "Priya Shah" -> "Priyasha").
    The agent forgot to ask for a name after the caller changed topic:
    booking state must live in code (B3/B4).
@@ -308,9 +310,16 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
      connecting word last) or answers code's spelling or phone question,
      else 500 ms. Settings turn_done_ms / turn_more_ms (both 500 = off).
      Logs "turn N end=done|more|spell|base"; run_eval.py prints the wait
-     by kind. 1,017 tests; breakage 13/13. Expected p95 ~1,090 ms. Next:
-     a paid scripted run (~14 cents, ask first) to measure it, with the
-     calls Groq's quota cut off (off-topic, short-answers).
+     by kind. 1,017 tests; breakage 13/13. Expected p95 ~1,090 ms.
+   - Run 2027-01-01 (logs/eval-d054.out): short wait worked (44 turns,
+     352 ms); bookings 3/3, call-backs 2/2, 0 wrong. But spelling and
+     phone answers at 900 ms took ~1,200 ms (6 of 10 clinic turns over
+     1.2 s): clinic p95 1,339 ms. salon-ask cut off by Groq's daily limit.
+   - (Done, D-055.) spelling and phone answers back to 500 ms
+     (turn_spell_ms). Expected: clinic turns over 1.2 s 10 -> 4, salon
+     p95 ~991 ms; clinic p95 still ~1,339 (two slow Aura starts, two slow
+     Groq replies). 1,021 tests; breakage 7/7. Next: look at Aura's slow
+     starts (the next latency lever), then a paid run (ask first).
    D-045: a spelling with 2+ letters of the heard word missing (in
    order, nothing else changed) is asked again once; the second try goes
    to the read-back. The scripted caller now says no to wrong letters

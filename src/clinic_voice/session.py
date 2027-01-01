@@ -680,15 +680,15 @@ class CallSession:
     def _pick_pause_wait(self) -> None:
         """D-054: a final arrived. If the caller is mid-pause and the finals
         cover everything they said, the words choose this pause's silence
-        wait: shorter if they sound finished, longer if they trail off or
-        answer code's spelling or phone question (letters and digits come
-        with pauses), the usual wait otherwise."""
+        wait: shorter if they sound finished, longer if they trail off, the
+        usual wait otherwise. An answer to code's spelling or phone question
+        has its own wait (D-055), whatever the words."""
         pause_s = self.detector.pause_started_s
         if pause_s is None or not self._covered(pause_s):
             return
         s = self.settings
         if self.booking.spelling_answered() or self.booking.phone_answered():
-            kind, ms = "spell", s.turn_more_ms
+            kind, ms = "spell", s.turn_spell_ms
         else:
             sound = words_sound(" ".join(self.final_texts))
             kind, ms = {"done": ("done", s.turn_done_ms),

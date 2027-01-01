@@ -91,5 +91,14 @@ def test_the_finished_wait_must_outlast_the_early_text_request(fake_keys):
     with pytest.raises(ValidationError, match="turn_done_ms"):
         Settings(_env_file=None, turn_done_ms=100, early_finalize_ms=100)
     s = Settings(_env_file=None, turn_done_ms=101, early_finalize_ms=100)
-    assert (s.turn_done_ms, s.turn_more_ms) == (101, 900)
+    assert (s.turn_done_ms, s.turn_more_ms, s.turn_spell_ms) == (101, 900, 500)
     assert Settings(_env_file=None).turn_done_ms == 350
+
+
+def test_the_spelling_wait_is_its_own_setting(fake_keys, monkeypatch):
+    # D-055: set on its own, it changes nothing else.
+    monkeypatch.setenv("TURN_SPELL_MS", "700")
+    s = Settings(_env_file=None)
+    assert (s.turn_spell_ms, s.turn_more_ms, s.turn_done_ms, s.turn_silence_ms) == (700, 900, 350, 500)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, turn_spell_ms=0)

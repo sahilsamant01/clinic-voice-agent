@@ -3751,7 +3751,7 @@ def test_no_text_in_time_keeps_the_usual_wait(client, stt, vad, llm, tmp_path, c
     assert [m["text"] for m in msgs if m["type"] == "turn"] == ["Book me for Thursday."]
 
 
-def _picker(text, covered=True, spelling=False, phone=False, done_ms=350, more_ms=900):
+def _picker(text, covered=True, spelling=False, phone=False, done_ms=350, more_ms=900, spell_ms=650):
     """A stand-in with just what _pick_pause_wait reads, and a detector mid-pause."""
     from types import SimpleNamespace
     from clinic_voice.session import CallSession
@@ -3761,7 +3761,8 @@ def _picker(text, covered=True, spelling=False, phone=False, done_ms=350, more_m
         detector.feed(0.9 if i <= 5 else 0.0, i * 0.1, 0.1)   # speech, then quiet from 0.5 s
     stub = SimpleNamespace(
         detector=detector, final_texts=[text], pause_sound=None,
-        settings=SimpleNamespace(turn_done_ms=done_ms, turn_more_ms=more_ms, turn_silence_ms=500),
+        # spell_ms differs from every other wait here, so each setting is seen to reach only its own kind
+        settings=SimpleNamespace(turn_done_ms=done_ms, turn_more_ms=more_ms, turn_spell_ms=spell_ms, turn_silence_ms=500),
         booking=SimpleNamespace(spelling_answered=lambda: spelling, phone_answered=lambda: phone),
         _covered=lambda s: covered)
     CallSession._pick_pause_wait(stub)
@@ -3772,8 +3773,10 @@ def _picker(text, covered=True, spelling=False, phone=False, done_ms=350, more_m
     ("Wednesday works.", {}, "done", 0.35),
     ("For Thursday and", {}, "more", 0.9),
     ("Hello", {}, "base", 0.5),
-    ("S h a h.", {"spelling": True}, "spell", 0.9),     # letters come with pauses, whatever the punctuation
-    ("0 4 1 2.", {"phone": True}, "spell", 0.9),        # so do digits
+    ("S h a h.", {"spelling": True}, "spell", 0.65),    # D-055: its own wait, whatever the punctuation
+    ("0 4 1 2.", {"phone": True}, "spell", 0.65),       # digits too
+    ("S h a h,", {"spelling": True}, "spell", 0.65),    # not the trailing-off wait
+    ("For Thursday and", {"spelling": True}, "spell", 0.65),
 ])
 def test_the_words_pick_the_pause_wait(text, kw, kind, wait):
     stub = _picker(text, **kw)
@@ -3784,3 +3787,11 @@ def test_the_words_pick_the_pause_wait(text, kw, kind, wait):
 def test_no_wait_is_picked_until_the_text_covers_the_pause():
     stub = _picker("Wednesday works.", covered=False)
     assert stub.pause_sound is None and stub.detector._pause_wait_s is None
+
+
+def test_spelling_wait_defaults_to_the_usual_500_ms():
+    # D-055: 900 ms (D-054) added ~430 ms to every spelling and phone turn
+    # for pauses the test voices never make (at most ~250 ms).
+    from clinic_voice.config import Settings
+    f = Settings.model_fields
+    assert (f["turn_spell_ms"].default, f["turn_more_ms"].default, f["turn_silence_ms"].default) == (500, 900, 500)

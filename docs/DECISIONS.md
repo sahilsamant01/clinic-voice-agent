@@ -3665,4 +3665,70 @@ left: 12 caught; the miss was a weak test ("Can you fit me in?" tests
 nothing, as "in" isn't a connecting word), replaced with "What's it
 for?", which catches it. So 13 of 13. Files restored by md5; data/
 unchanged.
+
+**Scripted run 2027-01-01 (logs/eval-d054.out; clinic 7 calls, salon 2).**
+- The short wait worked: 44 clinic turns ended 352 ms (p50) after speech,
+  max 384. The trailing-off wait never came up (0 turns). Spelling and
+  phone answers waited ~928 ms: 12 clinic turns, p50 1,202 ms to sound,
+  6 of the 10 clinic turns over 1.2 s (was ~760 ms before D-054). Fixed
+  in D-055.
+- Clinic turn latency p95 1,339 ms over 57 turns (last run 1,239 over
+  40), p50 941. The other slow turns: two slow Aura starts (4,478 and
+  1,652 ms) and two slow Groq replies. Salon p95 1,238 over 13.
+- Bookings 3/3, 0 wrong, names right 3/3; call-backs saved 2/2 (reason
+  and name right); 0 model replies said booked. Letters said back 7,
+  caller said no to the 4 wrong ones and the next try fixed them.
+  short-answers excluded ("tomorrow" was a Saturday). salon-colour
+  booked with the number said back right; salon-ask was cut off by
+  Groq's daily limit ("service busy"), and the runner stopped cleanly.
+- off-topic: "Wednesday works. Thanks." was split into two turns. Not
+  caused by D-054: that clip's pause is 576 ms, and every run since the
+  first baseline split it at the flat 500 ms too (open problem 5).
 The live effect needs a paid scripted run (ask first).
+
+## D-055 Spelling and phone answers go back to the usual 500 ms wait (2027-01-01)
+
+**Problem.** D-054 gave spelling and phone answers a 900 ms silence wait,
+in case a caller pauses between letters or digits. In the 2027-01-01
+scripted run (logs/eval-d054.out) all 15 such turns (12 clinic, 3 salon)
+waited ~928 ms. In the clinic calls they took p50 1,202 ms from the end of
+speech to sound and were 6 of the 10 clinic turns over 1.2 s; before
+D-054 these code-only turns took ~760 ms. The extra wait protected
+nothing here: the test voices pause 128-224 ms between letters and at
+most 256 ms between digit groups (offline check of every spelling and
+phone clip), and no spelled or phone answer was split at the old 500 ms
+in any run since D-036.
+
+**Decision.** Spelling and phone answers get their own setting,
+`turn_spell_ms`, default 500: the wait they had before D-054. Words that
+trail off keep `turn_more_ms` (900 ms); that case didn't come up in the
+scripts, so there's no evidence against it yet. The log code stays
+`end=spell`.
+
+**Expected effect (from that run's own timings).** Clinic turns over
+1.2 s 10 -> 4; p50 941 -> ~903 ms. Salon p95 1,238 -> ~991 ms. Clinic p95
+stays ~1,339 ms: of the remaining 4 slow turns, two were slow Aura starts
+(4,478 and 1,652 ms) and two slow Groq replies. Getting under 1.2 s needs
+another step.
+
+**Trade-off.** A real caller who pauses more than 500 ms between letters
+is split again, as before D-054. Code then takes the letters heard so
+far; the letters read-back (D-038) and asking again (D-045) catch a wrong
+or short spelling. Whether real callers pause that long needs a live test
+on real speech.
+
+**Not chosen.** 350 ms for spelling (a slow speller would be cut off
+between letters). Keeping 900 ms (costs ~430 ms on every spelling and
+phone turn, for pauses the tests never show).
+
+**Checked.** 1,021 tests pass. The wait-picking tests give the spelling
+wait a value unlike every other wait (650 ms), so each setting is seen to
+reach only its own kind; spelling and phone answers use it even when the
+words end on a comma or "and"; settings tests check the default (500),
+that setting it alone changes nothing else, and that 0 is refused. The
+old socket tests are unchanged (D-054 stays off there). Clinic text
+baseline: 44 texts, 0 changed. Breakage check of 7 faults (spelling back
+on 900 ms, the setting ignored, phone or spelling left out, default 900,
+0 allowed, the trailing wait changed too): 7 of 7 caught. Files restored
+by md5; data/ unchanged. The live effect needs the next paid run (ask
+first).

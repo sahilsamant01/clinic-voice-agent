@@ -48,10 +48,13 @@ class Settings(BaseSettings):
     turn_min_speech_ms: int = Field(default=150, ge=0)
     turn_silence_ms: int = Field(default=500, gt=0)
     # D-054: once the words for a pause are known, the wait for that pause
-    # is shorter if they sound finished, longer if they trail off or answer
-    # code's spelling or phone question. Both at turn_silence_ms = off.
+    # is shorter if they sound finished, longer if they trail off. Both at
+    # turn_silence_ms = off.
     turn_done_ms: int = Field(default=350, gt=0)
     turn_more_ms: int = Field(default=900, gt=0)
+    # D-055: an answer to code's spelling or phone question (was 900, D-054;
+    # test voices pause at most ~250 ms between letters or digits).
+    turn_spell_ms: int = Field(default=500, gt=0)
     # Ask Deepgram for final text after this much quiet, during the wait
     # (D-008). 0 = off (only ask when the turn has ended).
     early_finalize_ms: int = Field(default=100, ge=0)  # D-014 (was 200, D-008)
