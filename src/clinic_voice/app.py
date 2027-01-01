@@ -18,7 +18,7 @@ from clinic_voice.config import Settings, get_settings
 from clinic_voice.latency import LatencyLog
 from clinic_voice.facts import REPLY_SCHEMA
 from clinic_voice.llm import GroqChat
-from clinic_voice.tts import DeepgramSpeak
+from clinic_voice.tts import DeepgramSpeak, SpareSpeak
 from clinic_voice.session import (
     CLOSE_POLICY_VIOLATION,
     CLOSE_UNSUPPORTED_DATA,
@@ -63,12 +63,17 @@ def groq_factory(settings: Settings) -> LlmClient:
 
 
 def aura_factory(settings: Settings) -> TtsClient:
-    return DeepgramSpeak(
-        url=settings.tts_url,
-        api_key=settings.deepgram_api_key,
-        model=settings.tts_model,
-        sample_rate=EXPECTED_SAMPLE_RATE,
-    )
+    def connection() -> DeepgramSpeak:
+        return DeepgramSpeak(
+            url=settings.tts_url,
+            api_key=settings.deepgram_api_key,
+            model=settings.tts_model,
+            sample_rate=EXPECTED_SAMPLE_RATE,
+        )
+
+    if not settings.tts_hedge_s:
+        return connection()
+    return SpareSpeak(connection(), connection(), settings.tts_hedge_s)  # D-056
 
 
 def silero_factory() -> SileroVad:

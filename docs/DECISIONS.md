@@ -3732,3 +3732,57 @@ on 900 ms, the setting ignored, phone or spelling left out, default 900,
 0 allowed, the trailing wait changed too): 7 of 7 caught. Files restored
 by md5; data/ unchanged. The live effect needs the next paid run (ask
 first).
+
+## D-056 A spare voice connection for a start that stalls (2027-01-01)
+
+**Problem.** About 1 reply in 100 makes no sound for 1 to 12 s. Since the
+Australian endpoint (D-031), 5 of 475 eval replies took over 1 s from
+reply ready to Aura's first byte (1.2, 1.3, 1.3, 2.9, 12.1 s); the rest
+took p50 256 ms, and none fell between 500 ms and 1 s. So past 500 ms a
+reply has stalled; it isn't just slow.
+
+**What the logs rule out** (the 8 slowest starts since 14 December): our
+event loop (audio frames mostly kept their 20 ms pace), Groq (the clock
+starts when the text is ready; one stall was a code-only line), long quiet
+gaps (similar gaps were fine), the Flush limit (no warnings). In one case
+Deepgram's speech-to-text was also ~6 s behind, which points to the
+network; in others it was on time. **Not known:** whether the connection
+or Aura itself stalls.
+
+**Decision.** `SpareSpeak` (tts.py) holds two Aura connections per call.
+- No sound `tts_hedge_s` (0.5 s) after a reply's text was sent: the same
+  text goes to the spare. The first to make sound carries on with the
+  call; the other gets a Clear and becomes the spare.
+- Only a reply's first sound is watched, so a long sentence that is
+  already playing never counts as a stall.
+- The spare connects alongside the first and never delays the call. If it
+  can't connect or drops, speech works as before. If the connection in use
+  drops while both are asked, the spare carries on.
+- The session is unchanged: SpareSpeak looks like one connection to it.
+  `tts_hedge_s=0` goes back to a single connection.
+
+**Logged (never words).** Each stall logs the hedge, which connection
+answered and after how long, and a ping of the stalled connection
+(`stalled connection ping=23ms` or `none`): an answer means the connection
+is fine and Aura is slow. The call summary's `tts=` has hedges and
+hedge_wins; run_eval.py prints "spare voice connection (D-056 ...)".
+
+**Expected effect (from logs/eval-d054.out's timings, assuming the spare
+answers in ~260 ms).** A stalled start takes ~760 ms. Clinic p95 1,295 ->
+1,178 ms and max 4,478 -> 2,361 ms, on top of D-055. That rests on 2 stalls
+in 57 turns: most runs have none, and their p95 won't move. The gain is
+fewer long silences.
+
+**Cost and limits.** Aura bills characters, so ~1% of replies cost double.
+Each call uses two voice connections, which count toward Deepgram's
+connection limit. If the whole network stalls, the spare stalls too.
+
+**Not chosen.** Reconnecting after the stall (~500 ms to connect, so it
+saves little on a 1.3 s stall). Sending every reply twice (doubles the
+voice cost for 1% of replies).
+
+**Checked.** 1,045 tests pass (24 new). Breakage check of 22 faults on
+throwaway copies: 20 caught at first; the two missed (the losing
+connection's sound also heard, and a long sentence counted as a stall) got
+tests and are caught. NOT yet tried against real Aura: the fakes are local
+servers. Needs the next paid run (ask first).

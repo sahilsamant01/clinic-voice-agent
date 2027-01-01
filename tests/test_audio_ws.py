@@ -1478,6 +1478,27 @@ def test_hedges_are_in_the_call_summary_and_eval_state(client, stt, vad, llm, tt
     assert row["hedges"] == 1 and row["hedge_wins"] == {"first": 1, "second": 0}
 
 
+@pytest.mark.settings(eval_state_path="EVAL_TMP")
+def test_voice_hedges_are_in_the_eval_state(client, stt, vad, llm, tts, tmp_path, monkeypatch):
+    # D-056: how often the spare voice connection was asked, and which one answered.
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    monkeypatch.setattr(FakeTts, "summary", lambda self: {
+        "chars": 5, "flushes": 1, "hedges": 2, "hedge_wins": {"first": 0, "second": 2}})
+    one_turn_call(client)
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["voice_hedges"] == 2 and row["voice_hedge_wins"] == {"first": 0, "second": 2}
+
+
+@pytest.mark.settings(eval_state_path="EVAL_TMP")
+def test_no_voice_hedges_is_zero_in_the_eval_state(client, stt, vad, llm, tts, tmp_path):
+    vad["probs"] = SPEECH_THEN_QUIET
+    stt.kwargs = {"final_on_finalize": "Book me in"}
+    one_turn_call(client)
+    [row] = [json.loads(l) for l in (tmp_path / "eval-state.jsonl").read_text().splitlines()]
+    assert row["voice_hedges"] == 0 and row["voice_hedge_wins"] == {"first": 0, "second": 0}
+
+
 def test_groq_times_missing_from_usage_log_none(client, stt, vad, llm, tts, caplog):
     caplog.set_level(logging.INFO, logger="clinic_voice")
     llm["kwargs"] = {"pieces": _facts_reply(_a_weekday_soon())}  # tokens only, no times

@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     # Spoken replies (D-010). Australian voices: aura-2-theia-en, aura-2-hyperion-en.
     tts_url: str = "wss://api.au.deepgram.com/v1/speak"   # Australian endpoint (D-031)
     tts_model: str = "aura-2-theia-en"
+    # D-056: no sound this long after a reply's text was sent -> send it on a
+    # spare connection too, use whichever makes sound first (0: no spare).
+    tts_hedge_s: float = Field(default=0.5, ge=0)
     # Cap Aura's long silences (D-018). tts_max_pause_ms=0 turns this off.
     tts_max_pause_ms: int = Field(default=250, ge=0)
     # Opening silence is kept (400 > Aura's ~250 ms): it is the page's

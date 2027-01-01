@@ -25,7 +25,7 @@ Pipeline, one call = one WebSocket (`/ws/audio`):
       -> Deepgram Nova-3 streaming STT (Finalize sent early, at 100 ms quiet)
       -> hidden reply starts on final text during the pause (D-015)
       -> Groq qwen3.8-27b, streamed (last 10 turns); empty reply retried once
-      -> first sentence -> Deepgram Aura-2 TTS -> pause cap (250 ms) -> page
+      -> first sentence -> Deepgram Aura-2 TTS (+ a spare connection, D-056) -> pause cap (250 ms) -> page
       -> speech over the agent: duck to 20%, stop only for real words (D-019)
 
 The greeting waits for 1 s of caller audio first (Bluetooth headsets, D-016).
@@ -318,8 +318,12 @@ run. (b) DONE 2026-12-19, D-028: closed days said plainly; the call-back
    - (Done, D-055.) spelling and phone answers back to 500 ms
      (turn_spell_ms). Expected: clinic turns over 1.2 s 10 -> 4, salon
      p95 ~991 ms; clinic p95 still ~1,339 (two slow Aura starts, two slow
-     Groq replies). 1,021 tests; breakage 7/7. Next: look at Aura's slow
-     starts (the next latency lever), then a paid run (ask first).
+     Groq replies). 1,021 tests; breakage 7/7.
+   - (Done, D-056.) slow Aura starts: ~1% of replies stall for 1-12 s. A
+     reply with no sound after 0.5 s (tts_hedge_s) is also sent on a spare
+     voice connection; the first to make sound carries on. Logs a ping of
+     the stalled one, to tell network from Aura. 1,045 tests; breakage
+     22/22. Not yet tried against real Aura. Next: a paid run (ask first).
    D-045: a spelling with 2+ letters of the heard word missing (in
    order, nothing else changed) is asked again once; the second try goes
    to the read-back. The scripted caller now says no to wrong letters

@@ -538,3 +538,13 @@ def test_turn_end_waits_are_reported_by_kind():
     assert "more" in lines[2] and "n=0" in lines[2]
     assert "spell" in lines[3] and "n=0" in lines[3]
     assert "base" in lines[4] and "n=1" in lines[4] and "p50=500" in lines[4]
+
+
+from score import voice_hedge_report  # noqa: E402
+
+
+def test_spare_voice_connection_use_is_reported():
+    # D-056: how often the spare was asked and which connection answered.
+    assert voice_hedge_report(3, {"first": 1, "second": 2}, 0.5) == (
+        "spare voice connection (D-056, no sound by 0.5 s; 0 = off): asked 3; "
+        "answered by the one in use 1, the spare 2")

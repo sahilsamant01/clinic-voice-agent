@@ -463,6 +463,7 @@ class CallSession:
         if not path:
             return
         b = self.booking
+        voice = self.tts.summary() if self.tts else self.tts_summary
         row = {"call_id": self.call_id, "name": b.name,
                "date": b.date.isoformat() if b.date else None,
                "time": b.time.strftime("%H:%M") if b.time else None,
@@ -473,6 +474,8 @@ class CallSession:
                "phone": b.phone_result,   # D-046 step 3: "given"/"missing"/None, never the digits
                "groq_times": self.groq_times,  # D-033: ms only
                "hedges": self.llm.hedges, "hedge_wins": self.llm.hedge_wins,  # D-053
+               "voice_hedges": voice.get("hedges", 0),  # D-056
+               "voice_hedge_wins": voice.get("hedge_wins", {"first": 0, "second": 0}),
                "end_waits": self.end_waits,  # D-054: ms from speech end to turn end, by kind
                "stt_behind": self.stt_behind,          # D-039
                "stt_reconnects": self.stt_reconnects,  # D-039

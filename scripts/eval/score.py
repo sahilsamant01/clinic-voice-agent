@@ -243,6 +243,12 @@ def end_wait_report(end_waits: dict[str, list[int]]) -> str:
     return "\n".join(lines)
 
 
+def voice_hedge_report(asked: int, wins: dict, hedge_s) -> str:
+    """D-056: replies whose voice stalled, so the spare connection was asked too."""
+    return (f"spare voice connection (D-056, no sound by {hedge_s} s; 0 = off): asked {asked}; "
+            f"answered by the one in use {wins.get('first', 0)}, the spare {wins.get('second', 0)}")
+
+
 def groq_report(rows: list[dict]) -> str:
     """D-033: where the model's time went, over every reply of the run.
     rows: one dict per reply (ms, None where missing), from each call's
